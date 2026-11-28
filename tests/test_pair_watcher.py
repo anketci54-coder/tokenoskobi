@@ -243,6 +243,27 @@ class WatchTests(Base):
         self.assertEqual(points, [(1301.0, 8.0), (1602.0, 2.0)])
         self.assertEqual(self.row()["status"], "PULLED")
 
+    def test_token_reserve_is_recorded_for_price(self):
+        self.keep(10)
+        pw.check_watch(self.store, FakeRpc(res=reserves(8 * 10**18, 4 * 10**18)), 1000.0 + pw.WATCH_INTERVAL_SEC + 1)
+        row = self.store.db.execute("SELECT liq, tok FROM liq_series").fetchone()
+        self.assertEqual((row["liq"], row["tok"]), (8.0, 4.0))  # token0 = WBNB (para), token1 = token
+
+    def test_old_series_table_gets_the_token_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.sqlite"
+            import sqlite3
+            old = sqlite3.connect(path)
+            old.execute("CREATE TABLE liq_series(pair TEXT, t REAL, liq REAL, PRIMARY KEY(pair, t)) WITHOUT ROWID")
+            old.execute("INSERT INTO liq_series VALUES('x', 1.0, 2.0)")
+            old.commit()
+            old.close()
+            store = pw.Store(path)
+            cols = {r["name"] for r in store.db.execute("PRAGMA table_info(liq_series)")}
+            self.assertIn("tok", cols)
+            self.assertIsNone(store.db.execute("SELECT tok FROM liq_series").fetchone()["tok"])
+            store.close()
+
     def test_unreadable_reading_records_nothing(self):
         self.keep()
         pw.check_watch(self.store, FakeRpc(res="0x"), 1000.0 + pw.WATCH_INTERVAL_SEC + 1)
