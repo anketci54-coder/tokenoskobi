@@ -106,6 +106,8 @@ class Store:
         for col in ("peak", "last_liq", "watch_due", "watch_until", "kept_at", "backfilled"):
             if col not in have:
                 self.db.execute(f"ALTER TABLE pairs ADD COLUMN {col} REAL")
+        if "tok" not in {r["name"] for r in self.db.execute("PRAGMA table_info(liq_series)")}:
+            self.db.execute("ALTER TABLE liq_series ADD COLUMN tok REAL")  # token rezervi: fiyat = liq / tok
         self.db.commit()
         self.backfill_watch(time.time())
 
@@ -171,10 +173,11 @@ class Store:
             self.db.execute("UPDATE pairs SET peak=?, last_liq=?, watch_due=? WHERE pair=?",
                             (peak, liq, due, pair))
 
-    def record_point(self, pair: str, t: float, liq: float) -> None:
-        """One liquidity reading (quote reserve) for later backtests. Never changes any status."""
+    def record_point(self, pair: str, t: float, liq: float, tok: float | None = None) -> None:
+        """One reading (quote reserve, token reserve) for later backtests. Never changes any status."""
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO liq_series(pair, t, liq) VALUES(?,?,?)", (pair, t, liq))
+            self.db.execute("INSERT OR REPLACE INTO liq_series(pair, t, liq, tok) VALUES(?,?,?,?)",
+                            (pair, t, liq, tok))
 
     def watch_delay(self, pair: str, due: float) -> None:
         with self.db:
@@ -338,7 +341,8 @@ def check_watch(store: Store, rpc: Rpc, now: float, limit: int = WATCHES_PER_LOO
             continue
         quote_reserve = reserves[0] if row["token0"] == row["quote"] else reserves[1]
         liq = quote_reserve / 1e18
-        store.record_point(row["pair"], now, liq)
+        token_reserve = reserves[1] if row["token0"] == row["quote"] else reserves[0]
+        store.record_point(row["pair"], now, liq, token_reserve / 1e18)
         peak = max(row["peak"] or 0.0, liq)
         symbol = QUOTES[row["quote"]]
         if peak > 0 and liq < peak * PULL_FRACTION:
