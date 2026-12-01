@@ -45,14 +45,21 @@ def _nearest(points: list[tuple[float, float, float]], target: float):
     return best if best and abs(best[0] - target) <= TOLERANCE_SEC else None
 
 
-def _summary(values: list[float]) -> str:
+def _stats(values: list[float]) -> dict[str, float | int] | None:
     if not values:
+        return None
+    return {"median": statistics.median(values), "mean": statistics.fmean(values),
+            "wins": sum(1 for v in values if v > 0), "count": len(values)}
+
+
+def _summary(st: dict[str, float | int] | None) -> str:
+    if not st:
         return "yok"
-    win = sum(1 for v in values if v > 0)
-    return f"ortanca %{100 * statistics.median(values):+.0f}, ortalama %{100 * statistics.fmean(values):+.0f}, kârlı {win}/{len(values)}"
+    return f"ortanca %{100 * st['median']:+.0f}, ortalama %{100 * st['mean']:+.0f}, kârlı {st['wins']}/{st['count']}"
 
 
-def report(db: sqlite3.Connection, now: float | None = None) -> str:
+def stats(db: sqlite3.Connection, now: float | None = None) -> list[dict] | None:
+    """Karar x ufuk bazında sanal işlem sonuçları. Tablo yoksa None; örnek yoksa `n` = 0."""
     now = time.time() if now is None else now
     db.row_factory = sqlite3.Row
     try:
@@ -61,19 +68,13 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
             " JOIN pairs p ON p.target = a.token AND p.status IN ('KEPT','PULLED') WHERE a.status='OK'").fetchall()
         series = db.execute("SELECT pair, t, liq, tok FROM liq_series WHERE tok > 0 AND liq > 0 ORDER BY t").fetchall()
     except sqlite3.OperationalError:
-        return "Kâğıt üstü rapor: gerekli tablo ya da fiyat kaydı bulunamadı."
+        return None
     points: dict[str, list[tuple[float, float, float]]] = {}
     for r in series:
         points.setdefault(r["pair"], []).append((r["t"], r["liq"], r["tok"]))
-    lines = ["Kâğıt üstü işlem: karar anında sanal alım, ufukta sanal satış (sabit çarpım, komisyon %0,25,"
-             f" varsayılan vergi her bacakta %{100 * ASSUMED_TAX:.0f}, gas yok)",
-             f"  sanal pozisyon: {POSITION[WBNB]:g} {QUOTES[WBNB]} ya da {POSITION[USDT]:g} {QUOTES[USDT]}"]
+    out = []
     for decision in ("ALLOW", "REVIEW", "WAIT", "BLOCK"):
-        lines += ["", f"{decision}:"]
         mine = [r for r in rows if r["decision"] == decision and r["pair"] in points and r["quote"] in POSITION]
-        if not mine:
-            lines.append("  fiyat kaydı olan analiz yok")
-            continue
         for horizon in HORIZONS_MIN:
             worst: list[float] = []
             best: list[float] = []
@@ -100,14 +101,34 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
                     continue
                 worst.append(v)
                 best.append(v)
-            n = len(worst) + unmeasured
-            if not n:
-                lines.append(f"  {horizon // 60:>2} sa: ölçülebilen yok")
+            out.append({"decision": decision, "horizon": horizon, "n": len(worst) + unmeasured, "pulled": pulled,
+                        "unmeasured": unmeasured, "enough": len(worst) + unmeasured >= MIN_SAMPLE,
+                        "worst": _stats(worst), "best": _stats(best), "has_points": bool(mine)})
+    return out
+
+
+def report(db: sqlite3.Connection, now: float | None = None) -> str:
+    data = stats(db, now)
+    if data is None:
+        return "Kâğıt üstü rapor: gerekli tablo ya da fiyat kaydı bulunamadı."
+    lines = ["Kâğıt üstü işlem: karar anında sanal alım, ufukta sanal satış (sabit çarpım, komisyon %0,25,"
+             f" varsayılan vergi her bacakta %{100 * ASSUMED_TAX:.0f}, gas yok)",
+             f"  sanal pozisyon: {POSITION[WBNB]:g} {QUOTES[WBNB]} ya da {POSITION[USDT]:g} {QUOTES[USDT]}"]
+    for decision in ("ALLOW", "REVIEW", "WAIT", "BLOCK"):
+        lines += ["", f"{decision}:"]
+        mine = [x for x in data if x["decision"] == decision]
+        if not any(x["has_points"] for x in mine):
+            lines.append("  fiyat kaydı olan analiz yok")
+            continue
+        for x in mine:
+            if not x["n"]:
+                lines.append(f"  {x['horizon'] // 60:>2} sa: ölçülebilen yok")
                 continue
-            note = "  (örnek az, yorum yapma)" if n < MIN_SAMPLE else ""
-            lines.append(f"  {horizon // 60:>2} sa: {n} örnek · havuzu çekilen {pulled} · ölçülemeyen {unmeasured}{note}")
-            lines.append(f"        en kötü (çekilen = tamamen kayıp): {_summary(worst)}")
-            lines.append(f"        en iyi  (çekilen = son okumadan satış): {_summary(best)}")
+            note = "" if x["enough"] else "  (örnek az, yorum yapma)"
+            lines.append(f"  {x['horizon'] // 60:>2} sa: {x['n']} örnek · havuzu çekilen {x['pulled']} · "
+                         f"ölçülemeyen {x['unmeasured']}{note}")
+            lines.append(f"        en kötü (çekilen = tamamen kayıp): {_summary(x['worst'])}")
+            lines.append(f"        en iyi  (çekilen = son okumadan satış): {_summary(x['best'])}")
     lines += ["", "  Not: yatırım tavsiyesi değil. Gas, MEV ve satılamama dahil değil; gerçek sonuç bundan kötü olabilir."]
     return "\n".join(lines)
 

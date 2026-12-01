@@ -71,6 +71,11 @@ small{color:var(--mu)}
   <div class="pn"><h2>Geçmiş kararlarımızın sınavı</h2><div class="sub">Eskiden verdiğimiz kararlara bakıp sonradan ne olduğunu ölçtük.</div><div id="backtest"></div></div>
 </div>
 
+<div class="cols">
+  <div class="pn"><h2>Sanal alım-satım denemesi</h2><div class="sub">Gerçek para yok. Her kararın anında kâğıt üstünde alıp belli süre sonra sattık. Havuz komisyonu ve varsayılan %10 vergi hesaba katıldı, işlem ücreti (gas) katılmadı. Yatırım tavsiyesi değildir.</div><div id="paper"></div></div>
+  <div class="pn"><h2>Batanların ortak özellikleri</h2><div class="sub">6 saat içinde havuz parası çekilen tokenlarda hangi özellikler daha sık görünüyor?</div><div id="factors"></div></div>
+</div>
+
 <div class="pn"><h2>Son incelenen tokenlar</h2><div class="sub">Karar ve nedenleri. Adresin üzerine gelirseniz tamamını görürsünüz.</div><div id="recent"></div></div>
 
 <div class="pn"><h2>Yakında eklenecekler</h2><div class="plan"><span>Fiyat düşüşü uyarısı</span><span>Büyük cüzdan (balina) takibi</span><span>Telegram bildirimi ve sohbet</span><span>Sahte işlemle deneme (simülasyon)</span><span>Yeni havuz türleri</span><span>🔒 Otomatik işlem (ayrı bir karar gerektirir, şimdilik kapalı)</span></div></div>
@@ -160,6 +165,25 @@ function render(d){
   const oc = clear($("outcomes")), bt = clear($("backtest"));
   oc.appendChild(d.outcomes ? rows(resultRows(d.outcomes), "Henüz ölçüm yok. Ölçümler incelemeden 1 saat sonra başlar.", true) : el("div", "mu", "Veri yok"));
   bt.appendChild(d.backtest ? rows(resultRows(d.backtest), "Henüz ölçüm yok", true) : el("div", "mu", "Veri yok"));
+  const pp = clear($("paper"));
+  if(!d.paper) pp.appendChild(el("div", "mu", "Veri yok"));
+  else {
+    const list = d.paper.filter(r => r.worst && r.horizon <= 360).map(r => { const l = el("span"); l.appendChild(tag(r.decision)); l.appendChild(el("span", "mu", "  " + when(r.horizon)));
+      const w = r.worst, sign = w.median >= 0 ? "+" : "";
+      const note = r.pulled ? "Havuzu çekilen " + r.pulled + ". Çekilenler son fiyattan satılabilseydi tipik sonuç %" + (r.best ? (r.best.median >= 0 ? "+" : "") + Math.round(100 * r.best.median) : "?") + "." : "Havuzu çekilen yok.";
+      return {left: l, right: r.n + " işlem · tipik sonuç %" + sign + Math.round(100 * w.median) + " · " + w.wins + "/" + w.count + " kârlı" + (r.enough ? "" : " · az örnek, kesin değil"), note: note}; });
+    pp.appendChild(rows(list, "Henüz sanal işlem sonucu yok. Fiyat kaydı yeni başladı.", true));
+  }
+  const fc = clear($("factors"));
+  if(!d.factors || !d.factors.rows.length) fc.appendChild(el("div", "mu", "Henüz yeterli örnek yok"));
+  else {
+    const items = d.factors.rows.slice().sort((a, b) => (b.with.rate - b.without.rate) - (a.with.rate - a.without.rate)).map(r => {
+      const a = Math.round(100 * r.with.rate), b = Math.round(100 * r.without.rate);
+      return {left: el("b", "", r.label), right: "Varken %" + a + " battı (" + r.with.n + " token) · yokken %" + b + " (" + r.without.n + ")",
+              bar: a, color: r.with.rate > r.without.rate ? "#ff8c9a" : "#34f0be", note: r.distinct ? "Fark belirgin" : "Fark kanıtlanamadı"}; });
+    fc.appendChild(rows(items, "", true));
+    fc.appendChild(el("small", "", "Toplam " + d.factors.n + " token, " + d.factors.pulled + " tanesi battı. Bu özellikler birbirine bağlı olabilir ve neden-sonuç göstermez. Küçük örnekte etki zamanla küçülebilir."));
+  }
   const rc = clear($("recent"));
   if(!d.recent.length) rc.appendChild(el("div", "mu", "Henüz inceleme yok"));
   d.recent.forEach(r => {

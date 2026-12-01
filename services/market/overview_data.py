@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from services.market import factor_report, paper_report
 from services.market.backtest_report import HORIZONS_MIN as BT_HORIZONS, MIN_SAMPLE, outcome_at
 from services.market.outcome_tracker import CRASH_PCT, HORIZONS_MIN as OT_HORIZONS, MAX_DELAY_SEC, PULLED_PCT
 from services.market.pair_watcher import survival_table, wilson
@@ -96,6 +97,18 @@ def _backtest(db: sqlite3.Connection, now: float) -> list[dict[str, Any]] | None
     return out
 
 
+def _paper(db: sqlite3.Connection, now: float) -> list[dict[str, Any]] | None:
+    data = paper_report.stats(db, now)
+    if data is None:
+        return None
+    keep = ("decision", "horizon", "n", "pulled", "enough", "worst", "best")
+    return [{k: x[k] for k in keep} for x in data if x["n"]]
+
+
+def _factors(db: sqlite3.Connection, now: float) -> dict[str, Any] | None:
+    return factor_report.table(db, now)
+
+
 def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None = None) -> dict[str, Any]:
     now = time.time() if now is None else now
     db = _open(state_dir / "pairs.sqlite")
@@ -123,7 +136,8 @@ def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None =
                         for r in survival_table(SimpleNamespace(db=db), now)]
         return {"available": True, "generated_at": now, "activity": _activity(db, news, now),
                 "decisions": decisions, "survival": survival, "outcomes": _outcomes(db),
-                "backtest": _backtest(db, now), "recent": recent, "min_sample": MIN_SAMPLE}
+                "backtest": _backtest(db, now), "paper": _paper(db, now), "factors": _factors(db, now),
+                "recent": recent, "min_sample": MIN_SAMPLE}
     finally:
         db.close()
         if news is not None:
