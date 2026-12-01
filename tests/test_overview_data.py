@@ -53,6 +53,13 @@ class OverviewTests(unittest.TestCase):
         self.assertEqual(states["news"], "yok")          # haber veritabanı verilmedi
         self.assertEqual(out["recent"][0]["warnings"], ["LP_NOT_BURNED"])
 
+    def test_paper_and_factors_blocks_exist_and_are_empty_without_data(self):
+        self.keep()
+        self.analysis("REVIEW", at=NOW - 600)
+        out = ov.snapshot(self.dir, None, now=NOW)
+        self.assertEqual(out["paper"], [])
+        self.assertEqual(out["factors"]["n"], 0)
+
     def test_survival_and_small_samples_are_flagged(self):
         self.keep()
         out = ov.snapshot(self.dir, None, now=NOW)
