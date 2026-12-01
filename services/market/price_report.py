@@ -64,7 +64,11 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
             continue
         for horizon in HORIZONS_MIN:
             eligible = [(r, outcome_at(r, horizon, now)) for r in mine]
-            eligible = [(r, o) for r, o in eligible if o is not None]
+            # Başlangıç fiyatı olmayan analiz sonuca bakılmadan dışarıda kalır: fiyat kaydı başlamadan önce
+            # yapılan analizlerde yalnızca ayakta kalanların sonraki kaydı vardır (çekilenlerinki yoktur), bunları
+            # saymak çekilme oranını olduğundan düşük gösterir (hayatta kalma yanlılığı).
+            eligible = [(r, o) for r, o in eligible
+                        if o is not None and _nearest(points[r["pair"]], r["analyzed_at"]) is not None]
             if not eligible:
                 lines.append(f"  {horizon // 60:>2} sa: ölçülebilen yok")
                 continue

@@ -43,8 +43,17 @@ class PriceReportTests(unittest.TestCase):
         self.assertIn("1 sa: 1 örnek · havuzu çekilen 0 · fiyatı ölçülen 0", text)
 
     def test_zero_token_reserve_is_skipped(self):
-        db = make([("REVIEW", "KEPT", None, [(0.0, 10.0, 0.0), (H, 20.0, 100.0)])])
-        self.assertIn("fiyatı ölçülen 0", pr.report(db, now=30 * H))
+        db = make([("REVIEW", "KEPT", None, [(0.0, 10.0, 100.0), (H, 20.0, 0.0)])])
+        self.assertIn("1 sa: 1 örnek · havuzu çekilen 0 · fiyatı ölçülen 0", pr.report(db, now=30 * H))
+        db = make([("REVIEW", "KEPT", None, [(0.0, 10.0, 0.0), (H, 20.0, 100.0)])])   # başlangıç geçersiz: dışarıda
+        self.assertIn("1 sa: ölçülebilen yok", pr.report(db, now=30 * H))
+
+    def test_analysis_without_baseline_is_excluded_regardless_of_outcome(self):
+        # kayıt analizden sonra başlamış: ayakta kalanın sonraki noktaları var, çekilenin yok. İkisi de dışarıda kalmalı,
+        # yoksa yalnızca ayakta kalanlar sayılır ve çekilme oranı olduğundan düşük görünür.
+        late = [(2 * H, 10.0, 100.0), (3 * H, 12.0, 100.0)]   # analiz t=0'da, ilk nokta 2 saat sonra
+        db = make([("REVIEW", "KEPT", None, late), ("REVIEW", "PULLED", 1.5 * H, late)])
+        self.assertIn("1 sa: ölçülebilen yok", pr.report(db, now=30 * H))
 
     def test_missing_tables_do_not_crash(self):
         self.assertIn("bulunamadı", pr.report(sqlite3.connect(":memory:")))
