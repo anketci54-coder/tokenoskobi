@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from services.market import factor_report, paper_report
+from services.market import factor_report, paper_portfolio, paper_report
 from services.market.backtest_report import HORIZONS_MIN as BT_HORIZONS, MIN_SAMPLE, outcome_at
 from services.market.outcome_tracker import CRASH_PCT, HORIZONS_MIN as OT_HORIZONS, MAX_DELAY_SEC, PULLED_PCT
 from services.market.pair_watcher import survival_table, wilson
@@ -105,6 +105,21 @@ def _paper(db: sqlite3.Connection, now: float) -> list[dict[str, Any]] | None:
     return [{k: x[k] for k in keep} for x in data if x["n"]]
 
 
+def _portfolio(db: sqlite3.Connection, now: float) -> list[dict[str, Any]] | None:
+    out = []
+    for decision in paper_portfolio.STRATEGIES:
+        worst = paper_portfolio.simulate(db, decision, "worst", now)
+        best = paper_portfolio.simulate(db, decision, "best", now)
+        if worst is None or best is None:
+            return None
+        out.append({"decision": decision, "start_cash": worst["start_cash"], "size": worst["size"],
+                    "hold_min": worst["hold_min"], "trades": worst["trades"], "closed": worst["closed"],
+                    "open": worst["open"], "skipped_cash": worst["skipped_cash"], "first_trade": worst["first_trade"],
+                    "worst": {k: worst[k] for k in ("equity", "pnl_pct", "wins", "max_drawdown_pct")},
+                    "best": {k: best[k] for k in ("equity", "pnl_pct", "wins", "max_drawdown_pct")}})
+    return out
+
+
 def _factors(db: sqlite3.Connection, now: float) -> dict[str, Any] | None:
     return factor_report.table(db, now)
 
@@ -136,7 +151,7 @@ def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None =
                         for r in survival_table(SimpleNamespace(db=db), now)]
         return {"available": True, "generated_at": now, "activity": _activity(db, news, now),
                 "decisions": decisions, "survival": survival, "outcomes": _outcomes(db),
-                "backtest": _backtest(db, now), "paper": _paper(db, now), "factors": _factors(db, now),
+                "backtest": _backtest(db, now), "paper": _paper(db, now), "portfolio": _portfolio(db, now), "factors": _factors(db, now),
                 "recent": recent, "min_sample": MIN_SAMPLE}
     finally:
         db.close()

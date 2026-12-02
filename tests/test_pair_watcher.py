@@ -410,6 +410,30 @@ class PruneAndReportTests(Base):
         self.assertIsNone(self.row())
         self.assertIn("NO_CODE: 1", pw.report(self.store))
 
+    def test_bnb_price_is_read_from_the_factory_pair_and_recorded(self):
+        pair = "0x" + "ab" * 20
+        calls = []
+
+        def rpc(method, params):
+            calls.append(params[0]["to"])
+            if params[0]["to"] == pw.FACTORY_V2:
+                return "0x" + "0" * 24 + "ab" * 20
+            return reserves(600 * 10**18, 1 * 10**18) if int(pw.USDT, 16) < int(pw.WBNB, 16) else reserves(1 * 10**18, 600 * 10**18)
+
+        pw._BNB_PAIR.clear()
+        self.assertEqual(pw.record_bnb_price(self.store, rpc, 1000.0), 600.0)
+        self.assertEqual(self.store.db.execute("SELECT usdt FROM bnb_price").fetchone()[0], 600.0)
+        self.assertEqual(calls[1], pair)
+        # 5 dakikadan sık okunmaz
+        self.assertIsNone(pw.record_bnb_price(self.store, rpc, 1100.0))
+        self.assertEqual(len(calls), 2)
+
+    def test_bnb_price_failure_never_raises_and_records_nothing(self):
+        pw._BNB_PAIR.clear()
+        self.assertIsNone(pw.record_bnb_price(self.store, FakeRpc(), 1000.0))      # getPair "0x" döner
+        self.assertIsNone(pw.record_bnb_price(self.store, FakeRpc(fail="eth_call"), 2000.0))
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM bnb_price").fetchone()[0], 0)
+
     def test_run_once_end_to_end(self):
         rpc = FakeRpc([log(WBNB, TOK, PAIR, 999)], res=reserves(10 * 10**18, 1))
         first = pw.run_once(self.store, rpc, 100.0)
