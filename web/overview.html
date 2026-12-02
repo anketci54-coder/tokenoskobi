@@ -71,6 +71,8 @@ small{color:var(--mu)}
   <div class="pn"><h2>Geçmiş kararlarımızın sınavı</h2><div class="sub">Eskiden verdiğimiz kararlara bakıp sonradan ne olduğunu ölçtük.</div><div id="backtest"></div></div>
 </div>
 
+<div class="pn"><h2>Sanal portföy: 1000 USDT ile deneme</h2><div class="sub">Gerçek para yok. Kâğıt üstünde 1000 USDT ile başladık, her kararda 50 USDT'lik alım yapıp 6 saat sonra sattık. Vergi (%10 varsayım) ve komisyon hesaba katıldı, işlem ücreti katılmadı. Çekilen havuz için iki durum gösterilir: en kötüsünde tamamen kayıp, en iyisinde son fiyattan satış. Gerçek sonuç ikisinin arasındadır. Yatırım tavsiyesi değildir.</div><div id="portfolio"></div></div>
+
 <div class="cols">
   <div class="pn"><h2>Sanal alım-satım denemesi</h2><div class="sub">Gerçek para yok. Her kararın anında kâğıt üstünde alıp belli süre sonra sattık. Havuz komisyonu ve varsayılan %10 vergi hesaba katıldı, işlem ücreti (gas) katılmadı. Yatırım tavsiyesi değildir.</div><div id="paper"></div></div>
   <div class="pn"><h2>Batanların ortak özellikleri</h2><div class="sub">6 saat içinde havuz parası çekilen tokenlarda hangi özellikler daha sık görünüyor?</div><div id="factors"></div></div>
@@ -165,6 +167,16 @@ function render(d){
   const oc = clear($("outcomes")), bt = clear($("backtest"));
   oc.appendChild(d.outcomes ? rows(resultRows(d.outcomes), "Henüz ölçüm yok. Ölçümler incelemeden 1 saat sonra başlar.", true) : el("div", "mu", "Veri yok"));
   bt.appendChild(d.backtest ? rows(resultRows(d.backtest), "Henüz ölçüm yok", true) : el("div", "mu", "Veri yok"));
+  const pf = clear($("portfolio"));
+  if(!d.portfolio) pf.appendChild(el("div", "mu", "Veri yok"));
+  else {
+    const list = d.portfolio.map(r => { const l = el("span"); l.appendChild(tag(r.decision)); l.appendChild(el("span", "mu", r.decision === "ALLOW" ? "  asıl strateji" : "  karşılaştırma (örnek büyük)"));
+      if(!r.trades) return {left: l, right: "Henüz sanal işlem yok", note: ""};
+      const f = x => x.toFixed(0) + " USDT (%" + (x >= 1000 ? "+" : "") + ((x / r.start_cash - 1) * 100).toFixed(1) + ")";
+      const note = r.trades + " sanal alım (" + r.closed + " kapandı, " + r.open + " açık). En iyi durumda bakiye " + f(r.best.equity) + ".";
+      return {left: l, right: "En kötü durumda bakiye " + f(r.worst.equity) + (r.closed < 30 ? " · az işlem, kesin değil" : ""), note: note}; });
+    pf.appendChild(rows(list, "Henüz sanal işlem yok", true));
+  }
   const pp = clear($("paper"));
   if(!d.paper) pp.appendChild(el("div", "mu", "Veri yok"));
   else {

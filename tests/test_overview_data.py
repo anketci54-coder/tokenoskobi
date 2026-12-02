@@ -58,6 +58,7 @@ class OverviewTests(unittest.TestCase):
         self.analysis("REVIEW", at=NOW - 600)
         out = ov.snapshot(self.dir, None, now=NOW)
         self.assertEqual(out["paper"], [])
+        self.assertEqual([x["trades"] for x in out["portfolio"]], [0, 0])
         self.assertEqual(out["factors"]["n"], 0)
 
     def test_survival_and_small_samples_are_flagged(self):

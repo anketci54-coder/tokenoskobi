@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS drop_stats(day TEXT, reason TEXT, count INTEGER,
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value REAL);
 CREATE TABLE IF NOT EXISTS liq_series(pair TEXT, t REAL, liq REAL, PRIMARY KEY(pair, t)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS liq_series_t ON liq_series(t);
+CREATE TABLE IF NOT EXISTS bnb_price(t REAL PRIMARY KEY, usdt REAL) WITHOUT ROWID;
 """
 
 
@@ -194,6 +195,11 @@ class Store:
             self.db.execute("UPDATE pairs SET due_at=?, attempts=?, errors=? WHERE pair=?",
                             (due_at, attempts, errors, pair))
 
+    def record_bnb(self, t: float, usdt: float) -> None:
+        """BNB fiyatı (USDT): sanal portföy boyutlandırması içindir; hiçbir durumu değiştirmez."""
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO bnb_price(t, usdt) VALUES(?,?)", (t, usdt))
+
     def prune(self, now: float, retain_days: int = RETAIN_DROPPED_DAYS) -> int:
         """Fold old dropped rows into daily counts, then delete them."""
         cutoff = now - retain_days * 86400
@@ -210,6 +216,7 @@ class Store:
             deleted = self.db.execute(
                 "DELETE FROM pairs WHERE status='DROPPED' AND decided_at < ?", (cutoff,)).rowcount
             self.db.execute("DELETE FROM liq_series WHERE t < ?", (now - SERIES_RETAIN_DAYS * 86400,))
+            self.db.execute("DELETE FROM bnb_price WHERE t < ?", (now - SERIES_RETAIN_DAYS * 86400,))
         return deleted
 
     def meta(self, key: str) -> float | None:
@@ -355,11 +362,42 @@ def check_watch(store: Store, rpc: Rpc, now: float, limit: int = WATCHES_PER_LOO
     return counts
 
 
+BNB_PRICE_EVERY_SEC = 300
+GET_PAIR_SELECTOR = "0xe6a43905"
+_BNB_PAIR: dict[str, str] = {}
+
+
+def record_bnb_price(store: Store, rpc: Rpc, now: float) -> float | None:
+    """WBNB/USDT havuzunun rezerv oranından BNB fiyatı (USDT). Okunamazsa None; asla istisna fırlatmaz."""
+    last = store.meta("last_bnb")
+    if last is not None and now - last < BNB_PRICE_EVERY_SEC:
+        return None
+    store.set_meta("last_bnb", now)
+    try:
+        if FACTORY_V2 not in _BNB_PAIR:
+            data = GET_PAIR_SELECTOR + WBNB[2:].rjust(64, "0") + USDT[2:].rjust(64, "0")
+            raw = rpc("eth_call", [{"to": FACTORY_V2, "data": data}, "latest"])
+            if not isinstance(raw, str) or len(raw) != 66 or int(raw, 16) == 0:
+                return None
+            _BNB_PAIR[FACTORY_V2] = "0x" + raw[-40:]
+        res = _reserves(rpc("eth_call", [{"to": _BNB_PAIR[FACTORY_V2], "data": RESERVES_CALL}, "latest"]))
+        if res is None or min(res) <= 0:
+            return None
+        usdt_first = int(USDT, 16) < int(WBNB, 16)   # V2 çiftinde token0 = adresi küçük olan
+        usdt_res, wbnb_res = res if usdt_first else (res[1], res[0])
+        price = usdt_res / wbnb_res
+        store.record_bnb(now, price)
+        return price
+    except Exception:
+        return None
+
+
 def run_once(store: Store, rpc: Rpc, now: float | None = None) -> dict[str, Any]:
     now = time.time() if now is None else now
     found = scan(store, rpc, now)
     checked = check_due(store, rpc, now)
     checked.update(check_watch(store, rpc, now))
+    record_bnb_price(store, rpc, now)
     pruned = 0
     last = store.meta("last_prune")
     if last is None or now - last >= PRUNE_EVERY_SEC:
