@@ -69,3 +69,41 @@ class PortfolioTests(unittest.TestCase):
         self.assertIsNone(pf.simulate(sqlite3.connect(":memory:"), "ALLOW", "worst"))
         self.assertIn("gerekli tablo bulunamadı", pf.report(sqlite3.connect(":memory:")))
         self.assertIn("sanal işlem yok", pf.report(make([]), now=30 * H))
+
+
+class MomentumRuleTests(unittest.TestCase):
+    """MOM30: analizden 30 dk sonra fiyat +%10..+50 ise gir; karar sınıfına bakmaz."""
+
+    @staticmethod
+    def series(liq30, tok30=1e6, end=(1e6, 1e6)):
+        return [(0.0, 1e6, 1e6), (0.5 * H, liq30, tok30), (6.5 * H, *end)]
+
+    def run_one(self, pts, decision="BLOCK", status="KEPT", decided=None, now=30 * H):
+        db = make([(decision, USDT, 0.0, status, decided, pts)])
+        return pf.simulate(db, "MOM30", "worst", now=now)
+
+    def test_enters_when_price_rose_within_band_regardless_of_decision(self):
+        r = self.run_one(self.series(1.2e6, end=(1.2e6, 1e6)))     # +%20 ve sabit kalır
+        self.assertEqual((r["trades"], r["closed"]), (1, 1))
+        self.assertIsNotNone(r["first_trade"])
+
+    def test_does_not_enter_outside_band(self):
+        self.assertEqual(self.run_one(self.series(1.0e6))["trades"], 0)       # yatay
+        self.assertEqual(self.run_one(self.series(1.6e6))["trades"], 0)       # +%60: bantta değil
+        self.assertEqual(self.run_one(self.series(0.8e6))["trades"], 0)       # düştü
+
+    def test_pulled_before_entry_is_skipped_pulled_after_entry_is_total_loss(self):
+        early = self.run_one(self.series(1.2e6), status="PULLED", decided=0.2 * H)
+        self.assertEqual(early["trades"], 0)
+        late = self.run_one(self.series(1.2e6), status="PULLED", decided=2 * H)
+        self.assertEqual(late["trades"], 1)
+        self.assertLess(late["equity"], 960)                                   # 50 USDT'nin tamamı gitti
+
+    def test_not_yet_due_and_missing_entry_point_do_not_trade(self):
+        self.assertEqual(self.run_one(self.series(1.2e6), now=0.2 * H)["trades"], 0)
+        self.assertEqual(self.run_one([(0.0, 1e6, 1e6), (6.5 * H, 1e6, 1e6)])["trades"], 0)   # 30 dk noktası yok
+
+    def test_entry_price_not_outcome_decides_eligibility(self):
+        # Çıkışta batan token da, girişte bantta ise sayılır (hayatta kalma yanlılığı yok).
+        r = self.run_one(self.series(1.2e6), status="PULLED", decided=3 * H)
+        self.assertEqual(r["closed"], 1)
