@@ -170,7 +170,7 @@ function render(d){
   const pf = clear($("portfolio"));
   if(!d.portfolio) pf.appendChild(el("div", "mu", "Veri yok"));
   else {
-    const list = d.portfolio.map(r => { const l = el("span"); l.appendChild(tag(r.decision)); l.appendChild(el("span", "mu", r.decision === "ALLOW" ? "  asıl strateji" : "  karşılaştırma (örnek büyük)"));
+    const list = d.portfolio.map(r => { const l = el("span"); l.appendChild(tag(r.decision)); l.appendChild(el("span", "mu", "  " + (r.role || "")));
       if(!r.trades) return {left: l, right: "Henüz sanal işlem yok", note: ""};
       const f = x => x.toFixed(0) + " USDT (%" + (x >= 1000 ? "+" : "") + ((x / r.start_cash - 1) * 100).toFixed(1) + ")";
       const note = r.trades + " sanal alım (" + r.closed + " kapandı, " + r.open + " açık). En iyi durumda bakiye " + f(r.best.equity) + ".";
