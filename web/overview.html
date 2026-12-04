@@ -30,7 +30,7 @@ h2{font-size:18px;margin-bottom:4px}
 .item .top{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px}
 .item .top.stack{flex-direction:column;align-items:flex-start;gap:4px}
 .tag{padding:3px 10px;border-radius:7px;font-weight:700;font-size:14px;white-space:nowrap}
-.ALLOW{background:#173a30;color:var(--ok)} .REVIEW{background:#41300f;color:var(--wn)} .WAIT{background:#12263f;color:#8fb4ff} .BLOCK{background:#43202a;color:#ffa3af}
+.ALLOW{background:#173a30;color:var(--ok)} .REVIEW{background:#41300f;color:var(--wn)} .WAIT{background:#12263f;color:#8fb4ff} .BLOCK{background:#43202a;color:#ffa3af} .MOM30{background:#2a2147;color:#c9b6ff}
 .cols{display:flex;flex-wrap:wrap;gap:14px} .cols>.pn{flex:1 1 440px}
 .card{border-top:1px solid #0f3047;padding:12px 0}
 .card:first-child{border-top:0}
@@ -140,7 +140,7 @@ function rows(list, empty, stack){
 }
 function resultRows(list){
   const shown = list.filter(r => r.pulled.n);
-  return shown.map(r => { const l = el("span"); l.appendChild(tag(r.decision)); l.appendChild(el("span", "mu", "  " + when(r.horizon)));
+  return shown.map(r => { const l = el("span"); l.appendChild(r.decision === "MOM30" ? el("span", "tag MOM30", "Hız kuralı") : tag(r.decision)); l.appendChild(el("span", "mu", "  " + when(r.horizon)));
     const p = r.pulled, note = p.n ? "Olası aralık: yaklaşık %" + Math.round(100*p.low) + " ile %" + Math.round(100*p.high) + " arası" : "";
     return {left: l, right: sunk(p), bar: Math.round(100 * p.events / p.n), color: COLORS[r.decision], note: p.enough ? note : ""}; });
 }

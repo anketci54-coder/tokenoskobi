@@ -30,8 +30,13 @@ SIZE_USDT = 50.0
 HOLD_MIN = 360
 BNB_TOLERANCE_SEC = 3600
 SCENARIOS = ("worst", "best")
-STRATEGIES = ("ALLOW", "WAIT", "REVIEW")   # ALLOW = asıl strateji; WAIT = en düşük çekilme oranı; REVIEW = örnek büyük, karşılaştırma
-ROLES = {"ALLOW": "asıl strateji", "WAIT": "ek deneme (çekilme oranı en düşük)", "REVIEW": "karşılaştırma (örnek büyük)"}
+STRATEGIES = ("ALLOW", "WAIT", "REVIEW", "MOM30")   # ALLOW = asıl strateji; WAIT = en düşük çekilme oranı; REVIEW = örnek büyük, karşılaştırma
+ROLES = {"ALLOW": "asıl strateji", "WAIT": "ek deneme (çekilme oranı en düşük)", "REVIEW": "karşılaştırma (örnek büyük)",
+         "MOM30": "kilitli kural: 30 dk sonra +%10..+50 yükselmişse gir"}
+# MOM30: karar sınıfına bakmaz. Analizden 30 dk sonra fiyat +%10..+50 arasındaysa o anda girer, HOLD_MIN sonra satar.
+# Kural 2026-12-04'te geçmiş veride bulundu (örnek <30); bu satır onu İLERİYE doğru sınamak için kilitli tutulur. Değiştirme.
+ENTRY_MIN = 30
+MOM_LO, MOM_HI = 0.10, 0.50
 
 
 def _bnb_at(series: list[tuple[float, float]], t: float) -> float | None:
@@ -46,8 +51,9 @@ def simulate(db: sqlite3.Connection, decision: str, scenario: str, now: float | 
     try:
         rows = db.execute(
             "SELECT a.analyzed_at, p.pair, p.quote, p.status, p.decided_at, p.watch_until FROM analyses a"
-            " JOIN pairs p ON p.target = a.token AND p.status IN ('KEPT','PULLED') WHERE a.status='OK' AND a.decision=?"
-            " ORDER BY a.analyzed_at", (decision,)).fetchall()
+            " JOIN pairs p ON p.target = a.token AND p.status IN ('KEPT','PULLED') WHERE a.status='OK'"
+            + ("" if decision == "MOM30" else " AND a.decision=?") + " ORDER BY a.analyzed_at",
+            () if decision == "MOM30" else (decision,)).fetchall()
         series = db.execute("SELECT pair, t, liq, tok FROM liq_series WHERE tok > 0 AND liq > 0 ORDER BY t").fetchall()
         bnb = [(r["t"], r["usdt"]) for r in db.execute("SELECT t, usdt FROM bnb_price WHERE usdt > 0 ORDER BY t")]
     except sqlite3.OperationalError:
@@ -59,8 +65,23 @@ def simulate(db: sqlite3.Connection, decision: str, scenario: str, now: float | 
     trades = []   # (t_in, t_out, proceeds | None = henüz kapanmadı)
     for r in rows:
         pts = points.get(r["pair"])
-        start = _nearest(pts, r["analyzed_at"]) if pts else None
-        t_in, t_out = r["analyzed_at"], r["analyzed_at"] + hold_min * 60
+        entry_min = ENTRY_MIN if decision == "MOM30" else 0
+        t_in = r["analyzed_at"] + entry_min * 60
+        t_out = t_in + hold_min * 60
+        start = _nearest(pts, t_in) if pts else None
+        if decision == "MOM30":
+            base = _nearest(pts, r["analyzed_at"]) if pts else None
+            early = outcome_at(r, ENTRY_MIN, now)
+            if t_in > now:
+                continue                    # giriş anı henüz gelmedi
+            if base is None or start is None or early is None:
+                nodata += 1                 # giriş kararı için veri yok
+                continue
+            if early:
+                continue                    # giriş anından önce çekildi: kural girmezdi
+            mom = (start[1] / start[2]) / (base[1] / base[2]) - 1
+            if not MOM_LO <= mom < MOM_HI:
+                continue                    # kural girmez (sonuca değil, girişteki fiyata bakar)
         if start is None or t_in > now:
             nodata += 1
             continue
@@ -77,7 +98,7 @@ def simulate(db: sqlite3.Connection, decision: str, scenario: str, now: float | 
         if t_out > now:
             trades.append((t_in, t_out, None))
             continue
-        outcome = outcome_at(r, hold_min, now)
+        outcome = outcome_at(r, entry_min + hold_min, now)
         if outcome is None:                 # izleme penceresi ufku kapsamıyor: sonuca bakılmadan dışarıda
             nodata += 1
             continue
@@ -129,7 +150,7 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
              "sat (komisyon %0,25, varsayılan vergi her bacakta %10, gas yok)"]
     for decision in STRATEGIES:
         role = ROLES[decision]
-        lines += ["", f"{decision} kararlarında alım ({role}):"]
+        lines += ["", (f"{decision} kuralıyla alım ({role}):" if decision == "MOM30" else f"{decision} kararlarında alım ({role}):")]
         res = {sc: simulate(db, decision, sc, now) for sc in SCENARIOS}
         if res["worst"] is None:
             lines.append("  gerekli tablo bulunamadı")
