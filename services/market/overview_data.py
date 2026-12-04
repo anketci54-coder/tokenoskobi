@@ -112,7 +112,7 @@ def _portfolio(db: sqlite3.Connection, now: float) -> list[dict[str, Any]] | Non
         best = paper_portfolio.simulate(db, decision, "best", now)
         if worst is None or best is None:
             return None
-        out.append({"decision": decision, "start_cash": worst["start_cash"], "size": worst["size"],
+        out.append({"decision": decision, "role": paper_portfolio.ROLES[decision], "start_cash": worst["start_cash"], "size": worst["size"],
                     "hold_min": worst["hold_min"], "trades": worst["trades"], "closed": worst["closed"],
                     "open": worst["open"], "skipped_cash": worst["skipped_cash"], "first_trade": worst["first_trade"],
                     "worst": {k: worst[k] for k in ("equity", "pnl_pct", "wins", "max_drawdown_pct")},

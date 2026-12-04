@@ -30,7 +30,8 @@ SIZE_USDT = 50.0
 HOLD_MIN = 360
 BNB_TOLERANCE_SEC = 3600
 SCENARIOS = ("worst", "best")
-STRATEGIES = ("ALLOW", "REVIEW")   # ALLOW = asıl strateji; REVIEW = örnek büyük olduğu için karşılaştırma
+STRATEGIES = ("ALLOW", "WAIT", "REVIEW")   # ALLOW = asıl strateji; WAIT = en düşük çekilme oranı; REVIEW = örnek büyük, karşılaştırma
+ROLES = {"ALLOW": "asıl strateji", "WAIT": "ek deneme (çekilme oranı en düşük)", "REVIEW": "karşılaştırma (örnek büyük)"}
 
 
 def _bnb_at(series: list[tuple[float, float]], t: float) -> float | None:
@@ -127,7 +128,7 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
     lines = [f"Sanal portföy: {START_CASH:g} USDT başlangıç, işlem başına {SIZE_USDT:g} USDT, {HOLD_MIN // 60} saat tut, "
              "sat (komisyon %0,25, varsayılan vergi her bacakta %10, gas yok)"]
     for decision in STRATEGIES:
-        role = "asıl strateji" if decision == "ALLOW" else "karşılaştırma (örnek büyük)"
+        role = ROLES[decision]
         lines += ["", f"{decision} kararlarında alım ({role}):"]
         res = {sc: simulate(db, decision, sc, now) for sc in SCENARIOS}
         if res["worst"] is None:
