@@ -201,7 +201,8 @@ function render(d){
   d.recent.forEach(r => {
     const card = el("div", "card"), top = el("div", "row");
     top.appendChild(tag(r.decision));
-    const a = el("span", "addr", r.token.slice(0, 8) + "…" + r.token.slice(-4)); a.title = r.token; top.appendChild(a);
+    if(r.symbol){ const sy = el("strong", "", r.symbol); sy.title = (r.name || r.symbol) + " (adı ve sembolü token sahibi belirler, sahte olabilir)"; top.appendChild(sy); }
+    const a = el("span", "addr", r.token.slice(0, 8) + "…" + r.token.slice(-4)); a.title = (r.name ? r.name + " · " : "") + r.token; top.appendChild(a);
     top.appendChild(el("span", "mu", ago(Date.now()/1000 - r.analyzed_at)));
     card.appendChild(top);
     const ul = el("ul", "why");

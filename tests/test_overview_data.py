@@ -53,6 +53,39 @@ class OverviewTests(unittest.TestCase):
         self.assertEqual(states["news"], "yok")          # haber veritabanı verilmedi
         self.assertEqual(out["recent"][0]["warnings"], ["LP_NOT_BURNED"])
 
+    def test_recent_shows_token_symbol_and_name_from_packet_and_sanitizes_them(self):
+        self.keep()
+        pid = "a" * 64
+        packets = self.dir / "packets"
+        packets.mkdir()
+        evil = "AB\x00C\n" + "x" * 80
+        (packets / f"{pid}.json").write_text(json.dumps(
+            {"analysis": {"contract": {"metadata": {"symbol": evil, "name": "Test Token"}}}}), encoding="utf-8")
+        self.analysis("REVIEW", at=NOW - 600)
+        self.store.db.execute("UPDATE analyses SET packet_id=?", (pid,))
+        self.store.db.commit()
+        rec = ov.snapshot(self.dir, None, now=NOW, packets_dir=packets)["recent"][0]
+        self.assertTrue(rec["symbol"].startswith("ABCx"))
+        self.assertLessEqual(len(rec["symbol"]), 24)
+        self.assertTrue(rec["symbol"].isprintable())
+        self.assertEqual(rec["name"], "Test Token")
+
+    def test_missing_or_bad_packet_gives_no_label_and_never_raises(self):
+        self.keep()
+        packets = self.dir / "packets"
+        packets.mkdir()
+        self.analysis("REVIEW", at=NOW - 600)
+        for pid in (None, "../../etc/passwd", "b" * 64):          # yok, geçersiz, dosya yok
+            self.store.db.execute("UPDATE analyses SET packet_id=?", (pid,))
+            self.store.db.commit()
+            rec = ov.snapshot(self.dir, None, now=NOW, packets_dir=packets)["recent"][0]
+            self.assertEqual((rec["symbol"], rec["name"]), (None, None))
+        (packets / ("c" * 64 + ".json")).write_text("{bozuk", encoding="utf-8")
+        self.store.db.execute("UPDATE analyses SET packet_id=?", ("c" * 64,))
+        self.store.db.commit()
+        self.assertIsNone(ov.snapshot(self.dir, None, now=NOW, packets_dir=packets)["recent"][0]["symbol"])
+        self.assertIsNone(ov.snapshot(self.dir, None, now=NOW)["recent"][0]["symbol"])           # packets_dir verilmedi
+
     def test_paper_and_factors_blocks_exist_and_are_empty_without_data(self):
         self.keep()
         self.analysis("REVIEW", at=NOW - 600)

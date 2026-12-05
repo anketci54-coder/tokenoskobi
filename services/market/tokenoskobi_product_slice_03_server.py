@@ -614,7 +614,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(
                     200,
                     SLICE02.overview_snapshot(
-                        SLICE02.WATCHER_STATE_DIR, ROOT / "data/tokenoskobi_news.sqlite"
+                        SLICE02.WATCHER_STATE_DIR, ROOT / "data/tokenoskobi_news.sqlite",
+                        packets_dir=PACKETS_DIR,
                     ),
                 )
             prefix = "/api/v1/packets/"
