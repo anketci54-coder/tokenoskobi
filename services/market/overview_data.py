@@ -7,6 +7,7 @@ Her blok bağımsızdır: bir tablo yoksa o blok `None` olur ve sayfa "veri yok"
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -105,6 +106,32 @@ def _paper(db: sqlite3.Connection, now: float) -> list[dict[str, Any]] | None:
     return [{k: x[k] for k in keep} for x in data if x["n"]]
 
 
+PACKET_ID = re.compile(r"^[a-f0-9]{64}$")
+
+
+def _clean(value: Any, limit: int) -> str | None:
+    """Token adı/sembolü dışarıdan gelir (sahte olabilir): yalnızca düz yazı, kontrol karakteri yok, kısaltılmış."""
+    if not isinstance(value, str):
+        return None
+    text = "".join(ch for ch in value if ch.isprintable()).strip()
+    return text[:limit] or None
+
+
+def _token_label(packets_dir: Path | None, packet_id: Any) -> dict[str, str | None]:
+    """Analiz paketinden sembol/ad okur (yalnızca okuma). Her hatada boş döner."""
+    empty: dict[str, str | None] = {"symbol": None, "name": None}
+    if packets_dir is None or not isinstance(packet_id, str) or not PACKET_ID.fullmatch(packet_id):
+        return empty
+    try:
+        analysis = (json.loads((packets_dir / f"{packet_id}.json").read_text(encoding="utf-8")) or {}).get("analysis") or {}
+        meta = (analysis.get("contract") or {}).get("metadata") or {}
+        tok = (analysis.get("market") or {}).get("token") or {}
+        return {"symbol": _clean(meta.get("symbol") or tok.get("symbol"), 24),
+                "name": _clean(meta.get("name") or tok.get("name"), 48)}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return empty
+
+
 def _portfolio(db: sqlite3.Connection, now: float) -> list[dict[str, Any]] | None:
     out = []
     for decision in paper_portfolio.STRATEGIES:
@@ -124,7 +151,8 @@ def _factors(db: sqlite3.Connection, now: float) -> dict[str, Any] | None:
     return factor_report.table(db, now)
 
 
-def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None = None) -> dict[str, Any]:
+def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None = None,
+             packets_dir: Path | None = None) -> dict[str, Any]:
     now = time.time() if now is None else now
     db = _open(state_dir / "pairs.sqlite")
     if db is None:
@@ -137,14 +165,15 @@ def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None =
             for row in db.execute("SELECT decision, COUNT(*) AS n FROM analyses WHERE status='OK' GROUP BY decision"):
                 if row["decision"] in decisions:
                     decisions[row["decision"]] = row["n"]
-            for row in db.execute("SELECT token, decision, risk, warnings, analyzed_at FROM analyses"
+            for row in db.execute("SELECT token, decision, risk, warnings, analyzed_at, packet_id FROM analyses"
                                   " WHERE status='OK' ORDER BY analyzed_at DESC LIMIT 10"):
                 try:
                     warnings = [str(w) for w in json.loads(row["warnings"] or "[]")][:6]
                 except ValueError:
                     warnings = []
                 recent.append({"token": row["token"], "decision": row["decision"], "risk": row["risk"],
-                               "warnings": warnings, "analyzed_at": row["analyzed_at"]})
+                               "warnings": warnings, "analyzed_at": row["analyzed_at"],
+                               **_token_label(packets_dir, row["packet_id"])})
         survival = None
         if _has(db, "pairs"):
             survival = [{"horizon": r["horizon"], **_rate(r["pulled"], r["n"])}
