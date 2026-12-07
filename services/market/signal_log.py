@@ -1,0 +1,172 @@
+"""MOM30 canlı sinyal kaydı: yalnızca bilgi, hiçbir işlem veya cüzdan yetkisi yok.
+
+Kural (2026-12-04'te geçmiş veride bulundu, örnek <30; bu modül onu İLERİYE doğru sınar ve KİLİTLİDİR):
+analizden ENTRY_MIN dakika sonra fiyat +%10..+%50 arasındaysa "sinyal" verilir.
+
+Neden ayrı bir kayıt: sanal portföy işlemleri sonradan hesaplar. Burada sinyal, o an görülen fiyatla
+KAYDEDİLİR (giriş anı değiştirilemez), sonuç sonradan ölçülür. Değerlendirme çift başına bir kez yapılır ve
+sonuca bakmaz: giriş anında çekilmiş (KEPT olmayan) çiftler girilemez, atlanır. Sinyal vermeyenler de
+(fired=0) kaydedilir ki ileri testte karşılaştırma grubu olsun.
+"""
+from __future__ import annotations
+
+import random
+import sqlite3
+import statistics
+import time
+from typing import Any
+
+RULE = "MOM30"
+ENTRY_MIN = 30
+MOM_LO, MOM_HI = 0.10, 0.50
+EVAL_WINDOW_SEC = 900      # giriş anından sonra en geç bu kadar içinde değerlendirilir
+TOLERANCE_SEC = 900        # fiyat noktası hedef ana en çok bu kadar uzak olabilir
+HOLD_MIN = (360, 720)      # 6 ve 12 saat
+MIN_SAMPLE = 30
+SIZE_USDT = 10.0
+
+SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS signals(pair TEXT, rule TEXT, token TEXT, analyzed_at REAL, evaluated_at REAL,"
+    " entry_t REAL, entry_liq REAL, entry_tok REAL, mom REAL, fired INTEGER, quote TEXT,"
+    " PRIMARY KEY(pair, rule)) WITHOUT ROWID")
+
+
+def _nearest_point(db: sqlite3.Connection, pair: str, target: float) -> tuple[float, float, float] | None:
+    row = db.execute(
+        "SELECT t, liq, tok FROM liq_series WHERE pair=? AND tok>0 AND liq>0 AND t BETWEEN ? AND ?"
+        " ORDER BY ABS(t-?) LIMIT 1", (pair, target - TOLERANCE_SEC, target + TOLERANCE_SEC, target)).fetchone()
+    return (row[0], row[1], row[2]) if row else None
+
+
+def record_signals(db: sqlite3.Connection, now: float | None = None) -> int:
+    """Giriş anı gelmiş ve henüz değerlendirilmemiş çiftleri değerlendirir. Hata fırlatmaz; sinyal sayısını döner."""
+    now = time.time() if now is None else now
+    try:
+        db.execute(SCHEMA)
+        lo, hi = now - (ENTRY_MIN * 60 + EVAL_WINDOW_SEC), now - ENTRY_MIN * 60
+        rows = db.execute(
+            "SELECT a.token, a.analyzed_at, p.pair, p.quote FROM analyses a"
+            " JOIN pairs p ON p.target = a.token AND p.status = 'KEPT'"
+            " WHERE a.status='OK' AND a.analyzed_at BETWEEN ? AND ?"
+            " AND NOT EXISTS (SELECT 1 FROM signals s WHERE s.pair = p.pair AND s.rule = ?)",
+            (lo, hi, RULE)).fetchall()
+        fired = 0
+        for token, analyzed_at, pair, quote in rows:
+            base = _nearest_point(db, pair, analyzed_at)
+            entry = _nearest_point(db, pair, analyzed_at + ENTRY_MIN * 60)
+            if base is None or entry is None:
+                continue                       # veri yok: değerlendirme yapılmaz (tahmin etmiyoruz)
+            mom = (entry[1] / entry[2]) / (base[1] / base[2]) - 1
+            hit = 1 if MOM_LO <= mom < MOM_HI else 0
+            db.execute("INSERT OR IGNORE INTO signals VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       (pair, RULE, token, analyzed_at, now, entry[0], entry[1], entry[2], mom, hit, quote))
+            fired += hit
+        db.commit()
+        return fired
+    except sqlite3.Error:
+        return 0
+
+
+def _boot_ci(values: list[float], runs: int = 2000) -> tuple[float, float]:
+    rng = random.Random(7)
+    means = sorted(statistics.fmean(rng.choice(values) for _ in values) for _ in range(runs))
+    return means[int(0.025 * runs)], means[int(0.975 * runs)]
+
+
+def _group(returns: list[float], pending: int) -> dict[str, Any]:
+    out: dict[str, Any] = {"n": len(returns), "pending": pending, "enough": len(returns) >= MIN_SAMPLE}
+    if returns:
+        out.update(mean=statistics.fmean(returns), median=statistics.median(returns),
+                   wins=sum(r > 0 for r in returns), total_loss=sum(r <= -0.99 for r in returns))
+        out["ci"] = _boot_ci(returns) if len(returns) >= 5 else None
+    return out
+
+
+def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | None:
+    """İleri test sonuçları: sinyal verenler ve vermeyenler, 6 ve 12 saat. Tablo yoksa None."""
+    from services.market import paper_portfolio as pf    # gecikmeli içe aktarma: pair_watcher ile döngü olmasın
+    now = time.time() if now is None else now
+    try:
+        rows = db.execute(
+            "SELECT s.pair, s.token, s.entry_t, s.entry_liq, s.entry_tok, s.mom, s.fired, s.quote,"
+            " p.status, p.decided_at, p.watch_until FROM signals s JOIN pairs p ON p.pair = s.pair WHERE s.rule=?",
+            (RULE,)).fetchall()
+        bnb = [(r[0], r[1]) for r in db.execute("SELECT t, usdt FROM bnb_price WHERE usdt>0 ORDER BY t")]
+    except sqlite3.Error:
+        return None
+    result: dict[str, Any] = {"rule": RULE, "total": len(rows), "fired": sum(r[6] for r in rows), "holds": {}}
+    for hold in HOLD_MIN:
+        buckets: dict[int, list[float]] = {1: [], 0: []}
+        pending = {1: 0, 0: 0}
+        for pair, _t, entry_t, q, tk, _m, fired, quote, status, decided, watch_until in rows:
+            end = entry_t + hold * 60
+            if now < end or watch_until is None or watch_until < end:
+                pending[fired] += 1             # ufuk dolmadı veya izleme kapsamıyor: bilinmiyor
+                continue
+            if status == "PULLED" and decided is not None and decided <= end:
+                buckets[fired].append(-1.0)     # en kötü durum: çekildi = tamamen kayıp
+                continue
+            size = SIZE_USDT
+            if quote.lower() == pf.WBNB.lower():
+                price = pf._bnb_at(bnb, entry_t)
+                if price is None:
+                    pending[fired] += 1
+                    continue
+                size = SIZE_USDT / price
+            elif quote.lower() != pf.USDT.lower():
+                continue
+            out = _nearest_point(db, pair, end)
+            ret = pf.trade(q, tk, out[1], out[2], size) if out else None
+            if ret is None:
+                pending[fired] += 1
+                continue
+            buckets[fired].append(ret)
+        result["holds"][str(hold)] = {"fired": _group(buckets[1], pending[1]), "not_fired": _group(buckets[0], pending[0])}
+    return result
+
+
+def recent(db: sqlite3.Connection, limit: int = 5) -> list[dict[str, Any]]:
+    try:
+        return [{"token": r[0], "mom": r[1], "entry_t": r[2], "packet_id": r[3]} for r in db.execute(
+            "SELECT s.token, s.mom, s.entry_t, a.packet_id FROM signals s LEFT JOIN analyses a ON a.token = s.token"
+            " WHERE s.rule=? AND s.fired=1 ORDER BY s.entry_t DESC LIMIT ?", (RULE, limit))]
+    except sqlite3.Error:
+        return []
+
+
+def report(db: sqlite3.Connection, now: float | None = None) -> str:
+    st = stats(db, now)
+    if st is None:
+        return "Canlı sinyal: kayıt yok (henüz değerlendirme yapılmadı)."
+    lines = [f"Canlı sinyal {st['rule']}: 30 dk sonra fiyat +%{MOM_LO*100:.0f}..+%{MOM_HI*100:.0f} ise sinyal (yalnızca bilgi). "
+             f"Değerlendirilen {st['total']}, sinyal veren {st['fired']}.", ""]
+    for hold, groups in st["holds"].items():
+        for name, label in (("fired", "sinyal veren"), ("not_fired", "vermeyen")):
+            g = groups[name]
+            if not g["n"]:
+                lines.append(f"  {int(hold)//60} sa, {label}: ölçülebilen yok (bekleyen {g['pending']})")
+                continue
+            ci = g.get("ci")
+            note = "" if g["enough"] else f"  (örnek az: {MIN_SAMPLE} olmadan karar yok)"
+            lines.append(f"  {int(hold)//60} sa, {label}: {g['n']} işlem, ortalama %{g['mean']*100:+.0f}"
+                         + (f" (aralık %{ci[0]*100:+.0f}..%{ci[1]*100:+.0f})" if ci else "")
+                         + f", ortanca %{g['median']*100:+.0f}, kârlı {g['wins']}/{g['n']}, tam kayıp {g['total_loss']}{note}")
+    lines += ["", "Not: yatırım tavsiyesi değil; gas, MEV ve satılamama dahil değil. Çekilen havuz = tamamen kayıp varsayılır."]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    from contextlib import closing
+    from pathlib import Path
+    parser = argparse.ArgumentParser(description="Canlı sinyal raporu (salt okunur)")
+    parser.add_argument("--state-dir", default=str(Path.home() / ".local/state/tokenoskobi/watcher"))
+    args = parser.parse_args(argv)
+    path = Path(args.state_dir).expanduser() / "pairs.sqlite"
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        print(report(db))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

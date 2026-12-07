@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from services.market import factor_report, paper_portfolio, paper_report
+from services.market import factor_report, paper_portfolio, paper_report, signal_log
 from services.market.backtest_report import HORIZONS_MIN as BT_HORIZONS, MIN_SAMPLE, outcome_at
 from services.market.outcome_tracker import CRASH_PCT, HORIZONS_MIN as OT_HORIZONS, MAX_DELAY_SEC, PULLED_PCT
 from services.market.pair_watcher import survival_table, wilson
@@ -132,6 +132,20 @@ def _token_label(packets_dir: Path | None, packet_id: Any) -> dict[str, str | No
         return empty
 
 
+def _signals(db: sqlite3.Connection, now: float, packets_dir: Path | None) -> dict[str, Any] | None:
+    """Canlı sinyal (MOM30) ileri testi; tablo yoksa None."""
+    try:
+        st = signal_log.stats(db, now)
+        if st is None:
+            return None
+        st["min_sample"] = signal_log.MIN_SAMPLE
+        st["recent"] = [{"token": r["token"], "mom": r["mom"], "entry_t": r["entry_t"],
+                         **_token_label(packets_dir, r["packet_id"])} for r in signal_log.recent(db)]
+        return st
+    except (sqlite3.Error, ArithmeticError, ValueError):
+        return None
+
+
 def _portfolio(db: sqlite3.Connection, now: float) -> list[dict[str, Any]] | None:
     out = []
     for decision in paper_portfolio.STRATEGIES:
@@ -180,7 +194,7 @@ def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None =
                         for r in survival_table(SimpleNamespace(db=db), now)]
         return {"available": True, "generated_at": now, "activity": _activity(db, news, now),
                 "decisions": decisions, "survival": survival, "outcomes": _outcomes(db),
-                "backtest": _backtest(db, now), "paper": _paper(db, now), "portfolio": _portfolio(db, now), "factors": _factors(db, now),
+                "backtest": _backtest(db, now), "paper": _paper(db, now), "portfolio": _portfolio(db, now), "factors": _factors(db, now), "signals": _signals(db, now, packets_dir),
                 "recent": recent, "min_sample": MIN_SAMPLE}
     finally:
         db.close()
