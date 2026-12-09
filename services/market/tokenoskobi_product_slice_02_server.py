@@ -139,6 +139,11 @@ def rpc(url: str, method: str, params: list[Any]) -> Any:
     return result["result"]
 
 
+def _safe(exc: object) -> str:
+    """Hata metnindeki URL'leri (API anahtarı içerebilir) gizler."""
+    return re.sub(r"https?://\S+", "[url]", str(exc))
+
+
 def alchemy() -> str | None:
     path = ROOT / ".secrets/alchemy_bnb.env"
     if path.exists():
@@ -171,7 +176,7 @@ def providers() -> dict[str, Any]:
             if ok and selected is None:
                 selected = {"name": name, "url": url, "block": block}
         except Exception as exc:
-            row = {"name": name, "ok": False, "error": f"{type(exc).__name__}:{str(exc)[:120]}"}
+            row = {"name": name, "ok": False, "error": f"{type(exc).__name__}:{_safe(exc)[:120]}"}
         rows.append(row)
 
     alchemy_ok = any(row.get("name") == "alchemy" and row.get("ok") for row in rows)
@@ -237,7 +242,7 @@ def contract(token: str, provider_state: dict[str, Any]) -> dict[str, Any]:
         code = rpc(selected["url"], "eth_getCode", [token, "latest"])
         output["code_exists"] = code not in ("0x", "0x0", "")
     except Exception as exc:
-        output["errors"].append("CODE:" + str(exc)[:100])
+        output["errors"].append("CODE:" + _safe(exc)[:100])
 
     raw: dict[str, str | None] = {}
     for key, selector in SEL.items():
@@ -274,7 +279,7 @@ def contract(token: str, provider_state: dict[str, Any]) -> dict[str, Any]:
                 lambda slot: rpc(url, "eth_getStorageAt", [token, slot, "latest"]),
             )
         except Exception as exc:
-            output["errors"].append("CONTROLS:" + f"{type(exc).__name__}:{str(exc)[:100]}")
+            output["errors"].append("CONTROLS:" + f"{type(exc).__name__}:{_safe(exc)[:100]}")
     return output
 
 
@@ -351,7 +356,7 @@ def market(token: str, provider_state: dict[str, Any] | None = None) -> dict[str
         # prices may enter this product's market/technical/observation path.
         output["available"] = True
     except Exception as exc:
-        output["errors"].append(f"TOKEN:{type(exc).__name__}:{str(exc)[:100]}")
+        output["errors"].append(f"TOKEN:{type(exc).__name__}:{_safe(exc)[:100]}")
 
     try:
         rows = [
@@ -387,7 +392,7 @@ def market(token: str, provider_state: dict[str, Any] | None = None) -> dict[str
         if not eligible:
             output["errors"].append("NO_VERIFIED_PANCAKESWAP_POOL")
     except Exception as exc:
-        output["errors"].append(f"POOLS:{type(exc).__name__}:{str(exc)[:100]}")
+        output["errors"].append(f"POOLS:{type(exc).__name__}:{_safe(exc)[:100]}")
 
     return output
 
@@ -482,7 +487,7 @@ def tech(pool: str | None, token: str) -> dict[str, Any]:
         except Exception as exc:
             output[key] = {
                 "status": "VERI_YETERSIZ",
-                "error": f"{type(exc).__name__}:{str(exc)[:120]}",
+                "error": f"{type(exc).__name__}:{_safe(exc)[:120]}",
                 "target_token_address": token,
             }
     return output
@@ -513,7 +518,7 @@ def news(token: str, metadata: dict[str, Any]) -> dict[str, Any]:
                 result["scanned_clean"] = result["scan"].get("clean") is True
             return _news_verdict(result)
     except Exception as exc:
-        output["error"] = f"{type(exc).__name__}:{str(exc)[:120]}"
+        output["error"] = f"{type(exc).__name__}:{_safe(exc)[:120]}"
     return _news_verdict(output)
 
 
@@ -937,7 +942,7 @@ def observed_swap_behavior(
         return collect_swap_behavior(token, pool, lambda method, params: rpc(url, method, params))
     except Exception as exc:
         state = unavailable("COLLECT_ERROR")
-        state["error"] = f"{type(exc).__name__}:{str(exc)[:100]}"
+        state["error"] = f"{type(exc).__name__}:{_safe(exc)[:100]}"
         return state
 
 
@@ -1049,7 +1054,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 return self.sendj(200, overview_snapshot(WATCHER_STATE_DIR, ROOT / "data/tokenoskobi_news.sqlite"))
             except Exception as exc:
-                return self.sendj(500, {"error": "OVERVIEW_FAILED", "detail": f"{type(exc).__name__}:{str(exc)[:140]}"})
+                return self.sendj(500, {"error": "OVERVIEW_FAILED", "detail": f"{type(exc).__name__}:{_safe(exc)[:140]}"})
         self.sendj(404, {"error": "NOT_FOUND"})
 
     def do_POST(self) -> None:
@@ -1078,7 +1083,7 @@ class H(BaseHTTPRequestHandler):
                 500,
                 {
                     "error": "ANALYSIS_FAILED",
-                    "detail": f"{type(exc).__name__}:{str(exc)[:140]}",
+                    "detail": f"{type(exc).__name__}:{_safe(exc)[:140]}",
                 },
             )
 

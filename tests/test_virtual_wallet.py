@@ -61,3 +61,23 @@ class WalletTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditFixTests(unittest.TestCase):
+    def test_unresolved_position_is_separated_and_worst_equity_reported(self):
+        db = make([(T0, 1e6, "KEPT", None, 1.0)])
+        db.execute("UPDATE pairs SET watch_until=?", (T0 + 1 * H,))        # izleme ufku kapsamıyor
+        r = vw.simulate(db, now=T0 + 10 * H)
+        self.assertEqual((r["open"], r["unresolved"], r["closed"]), (0, 1, 0))
+        self.assertAlmostEqual(r["unresolved_cost"], 50.0)
+        self.assertAlmostEqual(r["equity_worst"], r["equity"] - 50.0)
+
+    def test_wbnb_exit_uses_bnb_price_change(self):
+        from services.market.pair_watcher import WBNB
+        def run(bnb_out):
+            db = make([(T0, 1e6, "KEPT", None, 1.0)])
+            db.execute("UPDATE signals SET quote=?", (WBNB,))
+            db.execute("UPDATE pairs SET quote=?", (WBNB,))
+            db.executemany("INSERT INTO bnb_price VALUES(?,?)", [(T0, 600.0), (T0 + 6 * H, bnb_out)])
+            return vw.simulate(db, now=T0 + 10 * H)["equity"]
+        self.assertGreater(run(660.0), run(600.0))

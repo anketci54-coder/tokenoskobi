@@ -102,7 +102,7 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> list[dict] | None
                 worst.append(v)
                 best.append(v)
             out.append({"decision": decision, "horizon": horizon, "n": len(worst) + unmeasured, "pulled": pulled,
-                        "unmeasured": unmeasured, "enough": len(worst) + unmeasured >= MIN_SAMPLE,
+                        "unmeasured": unmeasured, "measured": len(worst), "enough": len(worst) >= MIN_SAMPLE,
                         "worst": _stats(worst), "best": _stats(best), "has_points": bool(mine)})
     return out
 

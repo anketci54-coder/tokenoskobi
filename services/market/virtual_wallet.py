@@ -45,8 +45,9 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
     plans = []      # her biri: giriş zamanı, çıkış zamanı, havuz (USDT), quote türü, ...
     nodata = 0
     for pair, token, entry_t, q, tk, mom, quote, status, decided, watch_until in rows:
-        price = 1.0
+        price, is_usdt = 1.0, True
         if quote.lower() == pf.WBNB.lower():
+            is_usdt = False
             price = _bnb_at(bnb, entry_t) or 0.0
         elif quote.lower() != pf.USDT.lower():
             nodata += 1
@@ -55,9 +56,9 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
             nodata += 1
             continue
         plans.append({"pair": pair, "token": token, "t_in": entry_t, "t_out": entry_t + HOLD_MIN * 60, "q": q, "tk": tk, "price": price,
-                      "pool_usdt": q * price, "mom": mom, "status": status, "decided": decided, "watch_until": watch_until})
+                      "pool_usdt": q * price, "quote_is_usdt": is_usdt, "mom": mom, "status": status, "decided": decided, "watch_until": watch_until})
     events = sorted([(p["t_in"], 1, i) for i, p in enumerate(plans)] + [(p["t_out"], 0, i) for i, p in enumerate(plans)])
-    cash, open_cost = START_CASH, 0.0
+    cash, open_cost, unres_cost = START_CASH, 0.0, 0.0
     taken: dict[int, dict[str, Any]] = {}
     skipped_cash = skipped_small = 0
     closed = wins = unresolved = 0
@@ -69,7 +70,7 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
             continue
         p = plans[i]
         if kind == 1:
-            equity = cash + open_cost
+            equity = cash + open_cost + unres_cost
             size = min(equity * BALANCE_PCT, p["pool_usdt"] * POOL_PCT, MAX_SIZE)
             if size < MIN_SIZE:
                 skipped_small += 1
@@ -88,18 +89,23 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
         if p["watch_until"] is None or p["watch_until"] < end:
             unresolved += 1
             pos["done"] = True
-            continue                              # izleme ufku kapsamıyor: bilinmiyor, maliyetinden açık kalır
+            open_cost -= pos["size"]
+            unres_cost += pos["size"]
+            continue                              # izleme ufku kapsamıyor: bilinmiyor, "belirsiz" olarak maliyetinden ayrı tutulur
         size = pos["size"]
         if p["status"] == "PULLED" and p["decided"] is not None and p["decided"] <= end:
             proceeds = 0.0
         else:
             out = sl._nearest_point(db, p["pair"], end)
             ret = pf.trade(p["q"], p["tk"], out[1], out[2], size / p["price"]) if out else None
-            if ret is None:
+            price_out = p["price"] if p["quote_is_usdt"] else _bnb_at(bnb, end)
+            if ret is None or price_out is None:
                 unresolved += 1
                 pos["done"] = True
+                open_cost -= size
+                unres_cost += size
                 continue
-            proceeds = size * (1 + ret)
+            proceeds = size * (1 + ret) * (price_out / p["price"])      # çıkışta WBNB -> USDT kuru
         proceeds = max(proceeds - GAS_USDT, 0.0) if proceeds > 0 else 0.0
         cash += proceeds
         open_cost -= size
@@ -111,11 +117,11 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
         peak = max(peak, equity)
         max_dd = max(max_dd, (peak - equity) / peak)
     open_n = sum(1 for pos in taken.values() if not pos.get("done"))
-    equity = cash + open_cost
+    equity = cash + open_cost + unres_cost
     return {"start_cash": START_CASH, "start_t": START_T, "balance_pct": BALANCE_PCT, "pool_pct": POOL_PCT, "max_size": MAX_SIZE,
             "taken": len(taken), "closed": closed, "open": open_n, "unresolved": unresolved, "wins": wins,
             "skipped_cash": skipped_cash, "skipped_small": skipped_small, "skipped_nodata": nodata,
-            "cash": cash, "open_cost": open_cost, "equity": equity, "pnl_pct": 100 * (equity / START_CASH - 1),
+            "cash": cash, "open_cost": open_cost, "unresolved_cost": unres_cost, "equity": equity, "equity_worst": cash + open_cost, "pnl_pct": 100 * (equity / START_CASH - 1),
             "max_drawdown_pct": 100 * max_dd, "last": log[-5:],
             "avg_size": (sum(pos["size"] for pos in taken.values()) / len(taken)) if taken else 0.0,
             "avg_slip_pct": (sum(pos["slip_pct"] for pos in taken.values()) / len(taken)) if taken else 0.0,
@@ -135,7 +141,7 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
         f"  {r['taken']} sanal alım ({r['closed']} kapandı, {r['open']} açık){small}, ortalama tutar {r['avg_size']:.0f} USDT, ortalama kayma %{r['avg_slip_pct']:.2f}",
         f"  bakiye {r['equity']:.0f} USDT (%{r['pnl_pct']:+.1f}), nakit {r['cash']:.0f}, açıkta {r['open_cost']:.0f}, kârlı {r['wins']}/{r['closed']}, "
         f"en büyük düşüş %{r['max_drawdown_pct']:.0f}",
-        f"  atlanan: {r['skipped_cash']} nakit yetmedi, {r['skipped_small']} tutar çok küçük, {r['skipped_nodata']} veri yok; belirsiz: {r['unresolved']}",
+        f"  atlanan: {r['skipped_cash']} nakit yetmedi, {r['skipped_small']} tutar çok küçük, {r['skipped_nodata']} veri yok; belirsiz: {r['unresolved']} ({r['unresolved_cost']:.0f} USDT, en kötü bakiye {r['equity_worst']:.0f})",
         "  Not: yatırım tavsiyesi değil; MEV ve satılamama (honeypot) dahil değil, gerçek sonuç daha kötü olabilir."])
 
 
