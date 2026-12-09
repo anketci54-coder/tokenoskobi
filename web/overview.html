@@ -74,7 +74,7 @@ small{color:var(--mu)}
 <div class="pn"><h2>Sanal portföy: 1000 USDT ile deneme</h2><div class="sub">Gerçek para yok. Kâğıt üstünde 1000 USDT ile başladık, her kararda 50 USDT'lik alım yapıp 6 saat sonra sattık. Vergi (%10 varsayım) ve komisyon hesaba katıldı, işlem ücreti katılmadı. Çekilen havuz için iki durum gösterilir: en kötüsünde tamamen kayıp, en iyisinde son fiyattan satış. Gerçek sonuç ikisinin arasındadır. Yatırım tavsiyesi değildir.</div><div id="portfolio"></div></div>
 
 <div class="cols">
-  <div class="pn"><h2>Canlı sinyal: hız kuralı</h2><div class="sub">Kural: bir tokeni inceledikten 30 dakika sonra fiyatı %10–50 yükselmişse sistem "sinyal" kaydeder. Yalnızca bilgi verir, işlem yapmaz. Sinyal o anki fiyatla kaydedilir, sonuç sonra ölçülür; kuralı bulduğumuz geçmiş veri bu sayılara karışmaz. Karar için en az 30 sonuçlanmış sinyal gerekir. İşlem başına 10 USDT, vergi (%10 varsayım) ve komisyon dahil, gas yok. Yatırım tavsiyesi değildir.</div><div id="signals"></div></div>
+  <div class="pn"><h2>Canlı sinyal: hız kuralı</h2><div class="sub">Kural: bir tokeni inceledikten 30 dakika sonra fiyatı %10–50 yükselmişse sistem "sinyal" kaydeder. Yalnızca bilgi verir, işlem yapmaz. Sinyal o anki fiyatla kaydedilir, sonuç sonra ölçülür; kuralı bulduğumuz geçmiş veri bu sayılara karışmaz. Karar için en az 30 sonuçlanmış sinyal gerekir. İşlem başına 10 USDT; vergi (%10 varsayım), komisyon ve gas (swap başına 0,30 USDT varsayım) dahil. Satılamayan token (honeypot) ve MEV hesapta yok. Yatırım tavsiyesi değildir.</div><div id="signals"></div></div>
   <div class="pn"><h2>Sanal alım-satım denemesi</h2><div class="sub">Gerçek para yok. Her kararın anında kâğıt üstünde alıp belli süre sonra sattık. Havuz komisyonu ve varsayılan %10 vergi hesaba katıldı, işlem ücreti (gas) katılmadı. Yatırım tavsiyesi değildir.</div><div id="paper"></div></div>
   <div class="pn"><h2>Batanların ortak özellikleri</h2><div class="sub">6 saat içinde havuz parası çekilen tokenlarda hangi özellikler daha sık görünüyor?</div><div id="factors"></div></div>
 </div>
@@ -187,9 +187,10 @@ function render(d){
       const left = el("b", "", Math.round(h / 60) + " saat sonra");
       if(!g.n) return {left: left, right: "Henüz sonuçlanan sinyal yok", note: "Bekleyen: " + g.pending};
       const ci = g.ci ? " (olası aralık %" + pct(g.ci[0]) + " ile %" + pct(g.ci[1]) + ")" : "";
+      const so = S.holds[h].fired_sold, sold = so && so.n ? " Havuzda satış görülenlerde (" + so.n + " işlem) ortalama %" + pct(so.mean) + "." : "";
       const cmp = n.n ? " Sinyal vermeyen " + n.n + " tokende ortalama %" + pct(n.mean) + "." : "";
       return {left: left, right: g.n + " sinyal sonuçlandı · ortalama %" + pct(g.mean) + ci + " · " + g.wins + "/" + g.n + " kârlı" + (g.enough ? "" : " · az örnek (" + g.n + "/" + S.min_sample + "), karar yok"),
-              note: "Havuzu çekilip tamamen kaybedilen " + g.total_loss + "." + cmp}; });
+              note: "Havuzu çekilip tamamen kaybedilen " + g.total_loss + "." + sold + cmp}; });
     sg.appendChild(rows(list, "Henüz sonuçlanan sinyal yok", true));
     (S.recent || []).forEach(r => { const line = el("div", "mu", ""); line.textContent = (r.symbol ? r.symbol + " · " : "") + r.token.slice(0, 8) + "…" + r.token.slice(-4) + " · 30 dk'da %" + pct(r.mom) + " · " + ago(Date.now() / 1000 - r.entry_t); sg.appendChild(line); });
   }
