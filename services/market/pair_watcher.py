@@ -41,6 +41,7 @@ MAX_LIQUIDITY_ATTEMPTS = 3
 MAX_ERRORS = 5
 CHECKS_PER_LOOP = 50
 RETAIN_DROPPED_DAYS = 7
+BNB_RETAIN_DAYS = 365  # küçük tablo; sinyal sonuçlarının BNB/USDT kuru için uzun tutulur
 SERIES_RETAIN_DAYS = 30  # liquidity time series kept for backtests, then deleted
 PRUNE_EVERY_SEC = 3600.0
 WATCH_INTERVAL_SEC = 300.0
@@ -216,8 +217,10 @@ class Store:
                     (row["day"], row["reason"], row["n"]))
             deleted = self.db.execute(
                 "DELETE FROM pairs WHERE status='DROPPED' AND decided_at < ?", (cutoff,)).rowcount
-            self.db.execute("DELETE FROM liq_series WHERE t < ?", (now - SERIES_RETAIN_DAYS * 86400,))
-            self.db.execute("DELETE FROM bnb_price WHERE t < ?", (now - SERIES_RETAIN_DAYS * 86400,))
+            keep_signals = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='signals'").fetchone()
+            self.db.execute("DELETE FROM liq_series WHERE t < ?" + (" AND pair NOT IN (SELECT pair FROM signals)" if keep_signals else ""),
+                            (now - SERIES_RETAIN_DAYS * 86400,))      # canlı sinyallerin fiyat serisi silinmez (ileri test tekrarlanabilir kalsın)
+            self.db.execute("DELETE FROM bnb_price WHERE t < ?", (now - BNB_RETAIN_DAYS * 86400,))
         return deleted
 
     def meta(self, key: str) -> float | None:

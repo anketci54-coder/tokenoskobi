@@ -32,7 +32,7 @@ BNB_TOLERANCE_SEC = 3600
 SCENARIOS = ("worst", "best")
 STRATEGIES = ("ALLOW", "WAIT", "REVIEW", "MOM30")   # ALLOW = asıl strateji; WAIT = en düşük çekilme oranı; REVIEW = örnek büyük, karşılaştırma
 ROLES = {"ALLOW": "asıl strateji", "WAIT": "ek deneme (çekilme oranı en düşük)", "REVIEW": "karşılaştırma (örnek büyük)",
-         "MOM30": "kilitli kural: 30 dk sonra +%10..+50 yükselmişse gir"}
+         "MOM30": "kilitli kural: 30 dk sonra +%10..+50 yükselmişse gir (kural bu verinin bir kısmında bulundu, tam ileri test değil)"}
 # MOM30: karar sınıfına bakmaz. Analizden 30 dk sonra fiyat +%10..+50 arasındaysa o anda girer, HOLD_MIN sonra satar.
 # Kural 2026-12-04'te geçmiş veride bulundu (örnek <30); bu satır onu İLERİYE doğru sınamak için kilitli tutulur. Değiştirme.
 ENTRY_MIN = 30
@@ -85,13 +85,15 @@ def simulate(db: sqlite3.Connection, decision: str, scenario: str, now: float | 
         if start is None or t_in > now:
             nodata += 1
             continue
-        units = size
+        units, fx = size, 1.0
         if r["quote"].lower() == WBNB.lower():
             price = _bnb_at(bnb, t_in)
             if price is None:
                 nodata += 1
                 continue
             units = size / price
+            out_price = _bnb_at(bnb, t_out)
+            fx = (out_price / price) if out_price else 1.0      # çıkışta WBNB -> USDT kuru; çıkış BNB fiyatı yoksa kur değişmedi varsayılır
         elif r["quote"].lower() != USDT.lower():
             nodata += 1
             continue
@@ -107,9 +109,11 @@ def simulate(db: sqlite3.Connection, decision: str, scenario: str, now: float | 
             if scenario == "best":
                 last = [p for p in pts if p[0] <= t_out][-1]
                 ret = trade(start[1], start[2], last[1], last[2], units)
+                ret = (1 + ret) * fx - 1 if ret is not None else ret
         else:
             end = _nearest(pts, t_out)
             ret = trade(start[1], start[2], end[1], end[2], units) if end else None
+            ret = (1 + ret) * fx - 1 if ret is not None else ret
         if ret is None:                     # ufuk noktası yok: en kötüde kayıp, en iyide başa baş
             ret = -1.0 if scenario == "worst" else 0.0
         trades.append((t_in, t_out, size * (1 + ret)))

@@ -10,12 +10,12 @@ H = 3600.0
 def make(items):
     """items: (analyzed_at, status, series[(t, liq, tok)])"""
     db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE analyses(token TEXT, analyzed_at REAL, status TEXT, decision TEXT, packet_id TEXT, sell_state TEXT)")
+    db.execute("CREATE TABLE analyses(token TEXT, analyzed_at REAL, status TEXT, decision TEXT, packet_id TEXT, sell_state TEXT, attempts INTEGER DEFAULT 1)")
     db.execute("CREATE TABLE pairs(pair TEXT, target TEXT, quote TEXT, status TEXT, decided_at REAL, watch_until REAL)")
     db.execute("CREATE TABLE liq_series(pair TEXT, t REAL, liq REAL, tok REAL)")
     db.execute("CREATE TABLE bnb_price(t REAL, usdt REAL)")
     for i, (at, status, pts) in enumerate(items):
-        db.execute("INSERT INTO analyses VALUES(?,?,?,?,?,?)", (f"t{i}", at, "OK", "WAIT", None, None))
+        db.execute("INSERT INTO analyses(token, analyzed_at, status, decision, packet_id, sell_state) VALUES(?,?,?,?,?,?)", (f"t{i}", at, "OK", "WAIT", None, None))
         db.execute("INSERT INTO pairs VALUES(?,?,?,?,?,?)", (f"p{i}", f"t{i}", USDT, status, None, at + 30 * H))
         db.executemany("INSERT INTO liq_series VALUES(?,?,?,?)", [(f"p{i}", t, l, k) for t, l, k in pts])
     return db
@@ -90,3 +90,35 @@ class GasTests(unittest.TestCase):
         finally:
             sl.GAS_USDT = orig
         self.assertAlmostEqual(no_gas - with_gas, 2 * 0.30 / 10.0)
+
+
+class AuditFixTests(unittest.TestCase):
+    def test_sell_state_is_snapshotted_at_signal_time(self):
+        db = make([(0.0, "KEPT", pts(1.2))])
+        db.execute("UPDATE analyses SET sell_state='UNKNOWN:NO_RPC_OR_POOL', attempts=2 WHERE token='t0'")
+        sl.record_signals(db, now=1900.0)
+        db.execute("UPDATE analyses SET sell_state='OK:SELLS_OBSERVED' WHERE token='t0'")    # sonradan yeniden ölçüm
+        g = sl.stats(db, now=8 * H)["holds"]["360"]
+        self.assertEqual(g["fired_sold"]["n"], 0)                                           # geriye dönük sızmaz
+
+    def test_one_signal_per_token_and_gap_guard(self):
+        db = make([(0.0, "KEPT", pts(1.2))])
+        db.execute("INSERT INTO pairs VALUES('p9','t0',?,'KEPT',NULL,?)", (USDT, 30 * H))
+        db.executemany("INSERT INTO liq_series VALUES('p9',?,?,?)", [(t, l, k) for t, l, k in pts(1.2)])
+        sl.record_signals(db, now=1900.0)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM signals").fetchone()[0], 1)
+        close = make([(0.0, "KEPT", [(0.0, 1e6, 1e6), (300.0, 1.2e6, 1e6)])])
+        sl.record_signals(close, now=1900.0)       # taban ve giriş noktası aynı yere yakın: değerlendirme yok
+        self.assertEqual(close.execute("SELECT COUNT(*) FROM signals").fetchone()[0], 0)
+
+    def test_wbnb_exit_uses_bnb_price_change(self):
+        from services.market.pair_watcher import WBNB
+        flat = [(0.0, 1e3, 1e6), (1800.0, 1.2e3, 1e6), (6 * H + 1800, 1.2e3, 1e6)]
+        def run(bnb_out):
+            db = make([(0.0, "KEPT", flat)])
+            db.execute("UPDATE pairs SET quote=?", (WBNB,))
+            sl.record_signals(db, now=1900.0)
+            db.execute("UPDATE signals SET quote=?", (WBNB,))
+            db.executemany("INSERT INTO bnb_price VALUES(?,?)", [(1800.0, 600.0), (6 * H + 1800, bnb_out)])
+            return sl.stats(db, now=8 * H)["holds"]["360"]["fired"]["mean"]
+        self.assertGreater(run(660.0), run(600.0))                                          # BNB %10 yükselince USDT getirisi artar

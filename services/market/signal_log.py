@@ -31,6 +31,13 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS signals(pair TEXT, rule TEXT, token TEXT, analyzed_at REAL, evaluated_at REAL,"
     " entry_t REAL, entry_liq REAL, entry_tok REAL, mom REAL, fired INTEGER, quote TEXT,"
     " PRIMARY KEY(pair, rule)) WITHOUT ROWID")
+MIN_GAP_SEC = 900          # taban ve giriş noktaları arasında en az bu kadar süre olmalı (aynı noktayı seçmesinler)
+
+
+def _ensure_schema(db: sqlite3.Connection) -> None:
+    db.execute(SCHEMA)
+    if "sell_state" not in {r[1] for r in db.execute("PRAGMA table_info(signals)")}:
+        db.execute("ALTER TABLE signals ADD COLUMN sell_state TEXT")    # sinyal anındaki satış davranışı (anlık görüntü)
 
 
 def _nearest_point(db: sqlite3.Connection, pair: str, target: float) -> tuple[float, float, float] | None:
@@ -44,24 +51,29 @@ def record_signals(db: sqlite3.Connection, now: float | None = None) -> int:
     """Giriş anı gelmiş ve henüz değerlendirilmemiş çiftleri değerlendirir. Hata fırlatmaz; sinyal sayısını döner."""
     now = time.time() if now is None else now
     try:
-        db.execute(SCHEMA)
+        _ensure_schema(db)
         lo, hi = now - (ENTRY_MIN * 60 + EVAL_WINDOW_SEC), now - ENTRY_MIN * 60
         rows = db.execute(
-            "SELECT a.token, a.analyzed_at, p.pair, p.quote FROM analyses a"
+            "SELECT a.token, a.analyzed_at, p.pair, p.quote, a.sell_state FROM analyses a"
             " JOIN pairs p ON p.target = a.token AND p.status = 'KEPT'"
             " WHERE a.status='OK' AND a.analyzed_at BETWEEN ? AND ?"
-            " AND NOT EXISTS (SELECT 1 FROM signals s WHERE s.pair = p.pair AND s.rule = ?)",
+            " AND NOT EXISTS (SELECT 1 FROM signals s WHERE (s.pair = p.pair OR s.token = a.token) AND s.rule = ?)",
             (lo, hi, RULE)).fetchall()
         fired = 0
-        for token, analyzed_at, pair, quote in rows:
+        seen: set[str] = set()
+        for token, analyzed_at, pair, quote, sell_state in rows:
+            if token in seen:
+                continue                       # bir token için tek sinyal (birden çok çift olsa da)
+            seen.add(token)
             base = _nearest_point(db, pair, analyzed_at)
             entry = _nearest_point(db, pair, analyzed_at + ENTRY_MIN * 60)
-            if base is None or entry is None:
+            if base is None or entry is None or entry[0] - base[0] < MIN_GAP_SEC:
                 continue                       # veri yok: değerlendirme yapılmaz (tahmin etmiyoruz)
             mom = (entry[1] / entry[2]) / (base[1] / base[2]) - 1
             hit = 1 if MOM_LO <= mom < MOM_HI else 0
-            db.execute("INSERT OR IGNORE INTO signals VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                       (pair, RULE, token, analyzed_at, now, entry[0], entry[1], entry[2], mom, hit, quote))
+            db.execute("INSERT OR IGNORE INTO signals(pair, rule, token, analyzed_at, evaluated_at, entry_t, entry_liq, entry_tok, mom, fired,"
+                       " quote, sell_state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (pair, RULE, token, analyzed_at, now, entry[0], entry[1], entry[2], mom, hit, quote, sell_state))
             fired += hit
         db.commit()
         return fired
@@ -89,9 +101,14 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
     from services.market import paper_portfolio as pf    # gecikmeli içe aktarma: pair_watcher ile döngü olmasın
     now = time.time() if now is None else now
     try:
+        have = {r[1] for r in db.execute("PRAGMA table_info(signals)")}      # eski şemada (watcher henüz geçirmediyse) sütun olmayabilir
+        sell_expr = ("COALESCE(s.sell_state, CASE WHEN a.attempts <= 1 THEN a.sell_state END)" if "sell_state" in have
+                     else "CASE WHEN a.attempts <= 1 THEN a.sell_state END")
         rows = db.execute(
             "SELECT s.pair, s.token, s.entry_t, s.entry_liq, s.entry_tok, s.mom, s.fired, s.quote,"
-            " p.status, p.decided_at, p.watch_until, a.sell_state FROM signals s JOIN pairs p ON p.pair = s.pair"
+            " p.status, p.decided_at, p.watch_until,"
+            " " + sell_expr +
+            " FROM signals s JOIN pairs p ON p.pair = s.pair"
             " LEFT JOIN analyses a ON a.token = s.token WHERE s.rule=?",
             (RULE,)).fetchall()
         bnb = [(r[0], r[1]) for r in db.execute("SELECT t, usdt FROM bnb_price WHERE usdt>0 ORDER BY t")]
@@ -112,13 +129,15 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
                 if fired and sell_state == SELLS_OK:
                     sold.append(-1.0 - GAS_USDT / SIZE_USDT)
                 continue
-            size = SIZE_USDT
+            size, fx = SIZE_USDT, 1.0
             if quote.lower() == pf.WBNB.lower():
                 price = pf._bnb_at(bnb, entry_t)
-                if price is None:
+                price_out = pf._bnb_at(bnb, end)
+                if price is None or price_out is None:
                     pending[fired] += 1
                     continue
                 size = SIZE_USDT / price
+                fx = price_out / price                 # çıkışta WBNB -> USDT kuru (BNB fiyat değişimi)
             elif quote.lower() != pf.USDT.lower():
                 continue
             out = _nearest_point(db, pair, end)
@@ -126,6 +145,7 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
             if ret is None:
                 pending[fired] += 1
                 continue
+            ret = (1 + ret) * fx - 1
             ret -= 2 * GAS_USDT / SIZE_USDT      # alım + satım gazı (varsayım)
             buckets[fired].append(ret)
             if fired and sell_state == SELLS_OK:

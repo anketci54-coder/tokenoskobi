@@ -188,7 +188,7 @@ function render(d){
     else {
       const f = x => Math.round(x) + " USDT";
       wl.appendChild(rows([{left: el("b", "", "Bakiye"), right: f(W.equity) + " (%" + (W.pnl_pct >= 0 ? "+" : "") + W.pnl_pct.toFixed(1) + ")" + (W.closed < 30 ? " · az işlem, kesin değil" : ""),
-        note: W.taken + " sanal alım (" + W.closed + " kapandı, " + W.open + " açık). Nakit " + f(W.cash) + ", açıkta " + f(W.open_cost) + ". Kârlı " + W.wins + "/" + W.closed + ". Ortalama tutar " + f(W.avg_size) + ", ortalama kayma %" + W.avg_slip_pct.toFixed(2) + ". En büyük düşüş %" + Math.round(W.max_drawdown_pct) + ". Atlanan: " + W.skipped_cash + " nakit yetmedi, " + W.skipped_small + " tutar çok küçük."}], "", true));
+        note: W.taken + " sanal alım (" + W.closed + " kapandı, " + W.open + " açık). Nakit " + f(W.cash) + ", açıkta " + f(W.open_cost) + ". Kârlı " + W.wins + "/" + W.closed + ". Ortalama tutar " + f(W.avg_size) + ", ortalama kayma %" + W.avg_slip_pct.toFixed(2) + ". En büyük düşüş %" + Math.round(W.max_drawdown_pct) + ". Atlanan: " + W.skipped_cash + " nakit yetmedi, " + W.skipped_small + " tutar çok küçük." + (W.unresolved ? " Belirsiz: " + W.unresolved + " işlem (" + f(W.unresolved_cost) + "), en kötü bakiye " + f(W.equity_worst) + "." : "")}], "", true));
     }
   }
   const sg = clear($("signals"));
@@ -202,7 +202,7 @@ function render(d){
       const ci = g.ci ? " (olası aralık %" + pct(g.ci[0]) + " ile %" + pct(g.ci[1]) + ")" : "";
       const so = S.holds[h].fired_sold, sold = so && so.n ? " Havuzda satış görülenlerde (" + so.n + " işlem) ortalama %" + pct(so.mean) + "." : "";
       const cmp = n.n ? " Sinyal vermeyen " + n.n + " tokende ortalama %" + pct(n.mean) + "." : "";
-      return {left: left, right: g.n + " sinyal sonuçlandı · ortalama %" + pct(g.mean) + ci + " · " + g.wins + "/" + g.n + " kârlı" + (g.enough ? "" : " · az örnek (" + g.n + "/" + S.min_sample + "), karar yok"),
+      return {left: left, right: g.n + " sinyal sonuçlandı · ortalama %" + pct(g.mean) + ci + " · ortanca %" + pct(g.median) + " · " + g.wins + "/" + g.n + " kârlı" + (g.enough ? "" : " · az örnek (" + g.n + "/" + S.min_sample + "), karar yok"),
               note: "Havuzu çekilip tamamen kaybedilen " + g.total_loss + "." + sold + cmp}; });
     sg.appendChild(rows(list, "Henüz sonuçlanan sinyal yok", true));
     (S.recent || []).forEach(r => { const line = el("div", "mu", ""); line.textContent = (r.symbol ? r.symbol + " · " : "") + r.token.slice(0, 8) + "…" + r.token.slice(-4) + " · 30 dk'da %" + pct(r.mom) + " · " + ago(Date.now() / 1000 - r.entry_t); sg.appendChild(line); });
