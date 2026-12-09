@@ -1,0 +1,63 @@
+import sqlite3
+import unittest
+
+from services.market import virtual_wallet as vw
+from services.market.pair_watcher import USDT
+
+H = 3600.0
+T0 = vw.START_T + 100.0
+
+
+def make(items, bnb=()):
+    """items: (entry_t, pool_usdt, status, decided, growth_after_6h)"""
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE signals(pair TEXT, rule TEXT, token TEXT, analyzed_at REAL, evaluated_at REAL, entry_t REAL, entry_liq REAL,"
+               " entry_tok REAL, mom REAL, fired INTEGER, quote TEXT)")
+    db.execute("CREATE TABLE pairs(pair TEXT, target TEXT, quote TEXT, status TEXT, decided_at REAL, watch_until REAL)")
+    db.execute("CREATE TABLE liq_series(pair TEXT, t REAL, liq REAL, tok REAL)")
+    db.execute("CREATE TABLE bnb_price(t REAL, usdt REAL)")
+    for i, (t, pool, status, decided, growth) in enumerate(items):
+        db.execute("INSERT INTO signals VALUES(?,?,?,?,?,?,?,?,?,?,?)", (f"p{i}", "MOM30", f"t{i}", t - 1800, t, t, pool, pool, 0.2, 1, USDT))
+        db.execute("INSERT INTO pairs VALUES(?,?,?,?,?,?)", (f"p{i}", f"t{i}", USDT, status, decided, t + 30 * H))
+        db.executemany("INSERT INTO liq_series VALUES(?,?,?,?)", [(f"p{i}", t, pool, pool), (f"p{i}", t + 6 * H, pool * growth, pool)])
+    db.executemany("INSERT INTO bnb_price VALUES(?,?)", bnb)
+    return db
+
+
+class WalletTests(unittest.TestCase):
+    def test_signals_before_start_are_ignored(self):
+        db = make([(vw.START_T - 10, 1e5, "KEPT", None, 1.0)])
+        self.assertEqual(vw.simulate(db, now=vw.START_T + 20 * H)["taken"], 0)
+
+    def test_size_is_min_of_balance_pool_and_cap(self):
+        big = vw.simulate(make([(T0, 1e6, "KEPT", None, 1.0)]), now=T0 + 10 * H)
+        self.assertAlmostEqual(big["avg_size"], 50.0)                    # %5 x 1000 = 50 = tavan
+        small = vw.simulate(make([(T0, 4000.0, "KEPT", None, 1.0)]), now=T0 + 10 * H)
+        self.assertAlmostEqual(small["avg_size"], 20.0)                  # havuz %0,5 x 4000 = 20
+        tiny = vw.simulate(make([(T0, 600.0, "KEPT", None, 1.0)]), now=T0 + 10 * H)
+        self.assertEqual((tiny["taken"], tiny["skipped_small"]), (0, 1))  # 3 USDT < alt sınır
+
+    def test_pulled_before_exit_is_total_loss_plus_buy_gas(self):
+        db = make([(T0, 1e6, "PULLED", T0 + H, 0.01)])
+        r = vw.simulate(db, now=T0 + 10 * H)
+        self.assertAlmostEqual(r["cash"], 1000 - 50 - vw.GAS_USDT)
+        self.assertEqual((r["closed"], r["wins"]), (1, 0))
+
+    def test_open_position_valued_at_cost_and_cash_limits_trades(self):
+        items = [(T0 + i, 1e6, "KEPT", None, 1.0) for i in range(30)]
+        r = vw.simulate(make(items), now=T0 + H)
+        self.assertEqual(r["closed"], 0)
+        self.assertGreater(r["skipped_cash"], 0)
+        self.assertAlmostEqual(r["equity"], 1000 - r["taken"] * vw.GAS_USDT, delta=0.01)
+
+    def test_winning_trade_updates_balance(self):
+        r = vw.simulate(make([(T0, 1e6, "KEPT", None, 1.5)]), now=T0 + 10 * H)
+        self.assertGreater(r["equity"], 1000)
+        self.assertEqual(r["wins"], 1)
+
+    def test_missing_tables_returns_none(self):
+        self.assertIsNone(vw.simulate(sqlite3.connect(":memory:"), now=1.0))
+
+
+if __name__ == "__main__":
+    unittest.main()

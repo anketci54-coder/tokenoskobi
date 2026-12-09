@@ -74,6 +74,7 @@ small{color:var(--mu)}
 <div class="pn"><h2>Sanal portföy: 1000 USDT ile deneme</h2><div class="sub">Gerçek para yok. Kâğıt üstünde 1000 USDT ile başladık, her kararda 50 USDT'lik alım yapıp 6 saat sonra sattık. Vergi (%10 varsayım) ve komisyon hesaba katıldı, işlem ücreti katılmadı. Çekilen havuz için iki durum gösterilir: en kötüsünde tamamen kayıp, en iyisinde son fiyattan satış. Gerçek sonuç ikisinin arasındadır. Yatırım tavsiyesi değildir.</div><div id="portfolio"></div></div>
 
 <div class="cols">
+  <div class="pn"><h2>Sanal cüzdan: 1000 USDT</h2><div class="sub">10 Aralık 00:00'dan itibaren sinyallere göre sanal alım-satım (yalnızca bilgi, gerçek işlem yok). Tutar = özsermayenin %5'i, havuzun %0,5'i ve 50 USDT'nin en küçüğü; 6 saat tutulur. Gas (0,30 USDT) ve %10 vergi varsayımdır; MEV ve satılamayan token (honeypot) hesapta yok, gerçek sonuç daha kötü olabilir. Yatırım tavsiyesi değildir.</div><div id="wallet"></div></div>
   <div class="pn"><h2>Canlı sinyal: hız kuralı</h2><div class="sub">Kural: bir tokeni inceledikten 30 dakika sonra fiyatı %10–50 yükselmişse sistem "sinyal" kaydeder. Yalnızca bilgi verir, işlem yapmaz. Sinyal o anki fiyatla kaydedilir, sonuç sonra ölçülür; kuralı bulduğumuz geçmiş veri bu sayılara karışmaz. Karar için en az 30 sonuçlanmış sinyal gerekir. İşlem başına 10 USDT; vergi (%10 varsayım), komisyon ve gas (swap başına 0,30 USDT varsayım) dahil. Satılamayan token (honeypot) ve MEV hesapta yok. Yatırım tavsiyesi değildir.</div><div id="signals"></div></div>
   <div class="pn"><h2>Sanal alım-satım denemesi</h2><div class="sub">Gerçek para yok. Her kararın anında kâğıt üstünde alıp belli süre sonra sattık. Havuz komisyonu ve varsayılan %10 vergi hesaba katıldı, işlem ücreti (gas) katılmadı. Yatırım tavsiyesi değildir.</div><div id="paper"></div></div>
   <div class="pn"><h2>Batanların ortak özellikleri</h2><div class="sub">6 saat içinde havuz parası çekilen tokenlarda hangi özellikler daha sık görünüyor?</div><div id="factors"></div></div>
@@ -177,6 +178,18 @@ function render(d){
       const note = r.trades + " sanal alım (" + r.closed + " kapandı, " + r.open + " açık). En iyi durumda bakiye " + f(r.best.equity) + ".";
       return {left: l, right: "En kötü durumda bakiye " + f(r.worst.equity) + (r.closed < 30 ? " · az işlem, kesin değil" : ""), note: note}; });
     pf.appendChild(rows(list, "Henüz sanal işlem yok", true));
+  }
+  const wl = clear($("wallet"));
+  if(!d.wallet) wl.appendChild(el("div", "mu", "Veri yok"));
+  else {
+    const W = d.wallet;
+    if(!W.started) wl.appendChild(el("div", "mu", "Başlangıç bekleniyor: 10 Aralık 00:00 (UTC+2)."));
+    else if(!W.taken) wl.appendChild(el("div", "mu", "Henüz sanal işlem yok. Atlanan: " + W.skipped_cash + " nakit, " + W.skipped_small + " küçük tutar."));
+    else {
+      const f = x => Math.round(x) + " USDT";
+      wl.appendChild(rows([{left: el("b", "", "Bakiye"), right: f(W.equity) + " (%" + (W.pnl_pct >= 0 ? "+" : "") + W.pnl_pct.toFixed(1) + ")" + (W.closed < 30 ? " · az işlem, kesin değil" : ""),
+        note: W.taken + " sanal alım (" + W.closed + " kapandı, " + W.open + " açık). Nakit " + f(W.cash) + ", açıkta " + f(W.open_cost) + ". Kârlı " + W.wins + "/" + W.closed + ". Ortalama tutar " + f(W.avg_size) + ", ortalama kayma %" + W.avg_slip_pct.toFixed(2) + ". En büyük düşüş %" + Math.round(W.max_drawdown_pct) + ". Atlanan: " + W.skipped_cash + " nakit yetmedi, " + W.skipped_small + " tutar çok küçük."}], "", true));
+    }
   }
   const sg = clear($("signals"));
   if(!d.signals) sg.appendChild(el("div", "mu", "Henüz sinyal kaydı yok"));
