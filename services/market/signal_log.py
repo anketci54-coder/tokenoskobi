@@ -24,6 +24,8 @@ TOLERANCE_SEC = 900        # fiyat noktası hedef ana en çok bu kadar uzak olab
 HOLD_MIN = (360, 720)      # 6 ve 12 saat
 MIN_SAMPLE = 30
 SIZE_USDT = 10.0
+SELLS_OK = "OK:SELLS_OBSERVED"
+GAS_USDT = 0.30            # VARSAYIM: BSC'de bir swap için ~0,30 USDT (ölçülmedi); alım ve satım için ayrı düşülür
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS signals(pair TEXT, rule TEXT, token TEXT, analyzed_at REAL, evaluated_at REAL,"
@@ -89,7 +91,8 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
     try:
         rows = db.execute(
             "SELECT s.pair, s.token, s.entry_t, s.entry_liq, s.entry_tok, s.mom, s.fired, s.quote,"
-            " p.status, p.decided_at, p.watch_until FROM signals s JOIN pairs p ON p.pair = s.pair WHERE s.rule=?",
+            " p.status, p.decided_at, p.watch_until, a.sell_state FROM signals s JOIN pairs p ON p.pair = s.pair"
+            " LEFT JOIN analyses a ON a.token = s.token WHERE s.rule=?",
             (RULE,)).fetchall()
         bnb = [(r[0], r[1]) for r in db.execute("SELECT t, usdt FROM bnb_price WHERE usdt>0 ORDER BY t")]
     except sqlite3.Error:
@@ -98,13 +101,16 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
     for hold in HOLD_MIN:
         buckets: dict[int, list[float]] = {1: [], 0: []}
         pending = {1: 0, 0: 0}
-        for pair, _t, entry_t, q, tk, _m, fired, quote, status, decided, watch_until in rows:
+        sold: list[float] = []   # yalnızca sinyal verenlerden, havuzda gerçek satış görülmüş olanlar
+        for pair, _t, entry_t, q, tk, _m, fired, quote, status, decided, watch_until, sell_state in rows:
             end = entry_t + hold * 60
             if now < end or watch_until is None or watch_until < end:
                 pending[fired] += 1             # ufuk dolmadı veya izleme kapsamıyor: bilinmiyor
                 continue
             if status == "PULLED" and decided is not None and decided <= end:
-                buckets[fired].append(-1.0)     # en kötü durum: çekildi = tamamen kayıp
+                buckets[fired].append(-1.0 - GAS_USDT / SIZE_USDT)   # en kötü durum: çekildi = tamamen kayıp, alım gazı da gitti
+                if fired and sell_state == SELLS_OK:
+                    sold.append(-1.0 - GAS_USDT / SIZE_USDT)
                 continue
             size = SIZE_USDT
             if quote.lower() == pf.WBNB.lower():
@@ -120,8 +126,12 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
             if ret is None:
                 pending[fired] += 1
                 continue
+            ret -= 2 * GAS_USDT / SIZE_USDT      # alım + satım gazı (varsayım)
             buckets[fired].append(ret)
-        result["holds"][str(hold)] = {"fired": _group(buckets[1], pending[1]), "not_fired": _group(buckets[0], pending[0])}
+            if fired and sell_state == SELLS_OK:
+                sold.append(ret)
+        result["holds"][str(hold)] = {"fired": _group(buckets[1], pending[1]), "not_fired": _group(buckets[0], pending[0]),
+                                  "fired_sold": _group(sold, 0)}
     return result
 
 
@@ -141,7 +151,7 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
     lines = [f"Canlı sinyal {st['rule']}: 30 dk sonra fiyat +%{MOM_LO*100:.0f}..+%{MOM_HI*100:.0f} ise sinyal (yalnızca bilgi). "
              f"Değerlendirilen {st['total']}, sinyal veren {st['fired']}.", ""]
     for hold, groups in st["holds"].items():
-        for name, label in (("fired", "sinyal veren"), ("not_fired", "vermeyen")):
+        for name, label in (("fired", "sinyal veren"), ("fired_sold", "sinyal veren, satış görülmüş"), ("not_fired", "vermeyen")):
             g = groups[name]
             if not g["n"]:
                 lines.append(f"  {int(hold)//60} sa, {label}: ölçülebilen yok (bekleyen {g['pending']})")
@@ -151,7 +161,7 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
             lines.append(f"  {int(hold)//60} sa, {label}: {g['n']} işlem, ortalama %{g['mean']*100:+.0f}"
                          + (f" (aralık %{ci[0]*100:+.0f}..%{ci[1]*100:+.0f})" if ci else "")
                          + f", ortanca %{g['median']*100:+.0f}, kârlı {g['wins']}/{g['n']}, tam kayıp {g['total_loss']}{note}")
-    lines += ["", "Not: yatırım tavsiyesi değil; gas, MEV ve satılamama dahil değil. Çekilen havuz = tamamen kayıp varsayılır."]
+    lines += ["", f"Not: yatırım tavsiyesi değil; gas varsayımla (swap başına {GAS_USDT:.2f} USDT) düşüldü, MEV ve satılamama (honeypot) modellenmedi. Çekilen havuz = tamamen kayıp varsayılır."]
     return "\n".join(lines)
 
 
