@@ -137,6 +137,28 @@ class SellTestVersionTests(unittest.TestCase):
         self.assertEqual((g["n"], g["pending"], g["missing"]), (0, 0, 1))
 
 
+class ControlGroupTests(unittest.TestCase):
+    def test_control_group_and_difference(self):
+        items = [(0.0, "KEPT", pts(1.2))] * 6 + [(0.0, "KEPT", pts(1.0))] * 6          # 6 sinyal veren (+%20), 6 vermeyen (0)
+        db = make(items)
+        sl.record_signals(db, now=1900.0)
+        for col in ("sim_status TEXT", "sim_version INTEGER"):
+            db.execute("ALTER TABLE signals ADD COLUMN " + col)
+        db.execute("UPDATE signals SET sim_status='PASS', sim_version=" + str(sl.SIM_VERSION))
+        g = sl.stats(db, now=8 * H)["holds"]["360"]["fired_pass"]
+        self.assertEqual((g["n"], g["control"]["n"]), (6, 6))
+        self.assertGreater(g["vs_control"]["diff"], 0)
+        self.assertEqual(len(g["vs_control"]["ci"]), 2)
+
+    def test_no_difference_estimate_with_tiny_control(self):
+        db = make([(0.0, "KEPT", pts(1.2))] * 6 + [(0.0, "KEPT", pts(1.0))])
+        sl.record_signals(db, now=1900.0)
+        for col in ("sim_status TEXT", "sim_version INTEGER"):
+            db.execute("ALTER TABLE signals ADD COLUMN " + col)
+        db.execute("UPDATE signals SET sim_status='PASS', sim_version=" + str(sl.SIM_VERSION))
+        self.assertIsNone(sl.stats(db, now=8 * H)["holds"]["360"]["fired_pass"]["vs_control"])
+
+
 class AuditFixTests(unittest.TestCase):
     def test_sell_state_is_snapshotted_at_signal_time(self):
         db = make([(0.0, "KEPT", pts(1.2))])

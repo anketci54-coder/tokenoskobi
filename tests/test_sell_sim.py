@@ -144,6 +144,20 @@ class RunPendingTests(unittest.TestCase):
         self.assertEqual(ss.run_retro(db, rpc_for(small=200), USDT, now=1000.0 + ss.WINDOW_SEC + 10), 1)
         self.assertEqual(db.execute("SELECT retro_status, retro_version FROM signals").fetchone(), ("THIN_POOL", ss.SIM_VERSION))
 
+    def test_non_signal_tokens_are_tested_too_as_control_group_and_signals_go_first(self):
+        db = signals_db()
+        db.execute("INSERT INTO signals VALUES('p1','MOM30',?,0,1,1001,1,1,0.05,0,?)", (TOKEN, ss.WBNB))    # sinyal vermemiş, daha geç
+        db.execute("INSERT INTO signals VALUES('p2','MOM30',?,0,1,900,1,1,0.05,0,?)", (TOKEN, ss.WBNB))     # sinyal vermemiş, daha erken
+        old, ss.MAX_PER_CYCLE = ss.MAX_PER_CYCLE, 1
+        try:
+            self.assertEqual(ss.run_pending(db, rpc_for(), USDT, now=1100.0), 1)
+            self.assertEqual(db.execute("SELECT pair FROM signals WHERE sim_status IS NOT NULL").fetchall(), [("p0",)])   # önce sinyal verenler
+            ss.run_pending(db, rpc_for(), USDT, now=1100.0)
+            ss.run_pending(db, rpc_for(), USDT, now=1100.0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM signals WHERE sim_status='PASS'").fetchone()[0], 3)
+        finally:
+            ss.MAX_PER_CYCLE = old
+
     def test_live_result_records_version(self):
         db = signals_db()
         ss.run_pending(db, rpc_for(), USDT, now=1100.0)

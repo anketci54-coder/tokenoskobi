@@ -226,7 +226,7 @@ function renderRule(box, S){
   const ps = g.fired_pass, cl = g.fired_clean;
   const live = ps ? ps.n : 0, days = ps && ps.days ? ps.days : 0;          // karar yalnızca CANLI satış testini geçen sinyallere dayanır
   if(live >= need && days >= D.days){
-    const good = ps.ci && ps.ci[0] > 0 && ps.wins / ps.n >= 0.5 && ps.median > 0 && ps.mean_ex3 !== null && ps.mean_ex3 > 0 && (ps.top_share === null || ps.top_share <= D.max_top_share);
+    const good = ps.ci && ps.ci[0] > 0 && ps.wins / ps.n >= 0.5 && ps.median > 0 && ps.mean_ex3 !== null && ps.mean_ex3 > 0 && ps.vs_control && ps.vs_control.ci[0] > 0 && (ps.top_share === null || ps.top_share <= D.max_top_share);
     verdict.className = "badge " + (good ? "good" : "bad"); verdict.textContent = good ? "Olumlu görünüyor (kesin kanıt değil)" : "Olumlu değil / belirsiz";
   }
   box.appendChild(verdict);
@@ -239,6 +239,7 @@ function renderRule(box, S){
   };
   box.appendChild(el("div", "mu", "Kârlı çıkan işlem oranı (6 saat tutulunca):"));
   box.appendChild(compare("Sinyal verenler (tuzaklar dahil)", f, "#34f0be")); box.appendChild(compare("Vermeyenler", n, "#4b6a80"));
+  if(ps && ps.control && ps.control.n) box.appendChild(el("div", "mu", "Karşılaştırma (aynı satış testinden geçen, sinyal VERMEYEN " + ps.control.n + " işlem): " + ps.control.wins + "/" + ps.control.n + " kâr, ortanca %" + sgn(100 * ps.control.median) + (ps.vs_control ? ". Fark (sinyal verenler eksi vermeyenler): ortalama %" + sgn(100 * ps.vs_control.diff) + " puan, olası aralık %" + sgn(100 * ps.vs_control.ci[0]) + " ile %" + sgn(100 * ps.vs_control.ci[1]) + "." : ".")));
   if(cl && cl.n) box.appendChild(el("div", "mu", "Geriye dönük temizlenmiş grup (eski sinyaller bugünkü satış testiyle, yanlılık olabilir): " + cl.wins + "/" + cl.n + " kâr, ortalama %" + sgn(100 * cl.mean) + ", ortanca %" + sgn(100 * cl.median) + "."));
   if(ps && ps.n) box.appendChild(el("div", "mu", "Satış testini geçen sinyaller: " + ps.wins + "/" + ps.n + " kâr, ortalama %" + sgn(100 * ps.mean) + ", ortanca %" + sgn(100 * ps.median) + "."));
   const g12 = S.holds["720"];

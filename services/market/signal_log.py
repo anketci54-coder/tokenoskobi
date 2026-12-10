@@ -100,6 +100,13 @@ def _boot_ci(values: list[float], runs: int = 2000) -> tuple[float, float]:
     return means[int(0.025 * runs)], means[int(0.975 * runs)]
 
 
+def _diff_ci(a: list[float], b: list[float], runs: int = 2000) -> dict[str, Any]:
+    """Ortalama farkı (a - b) ve bootstrap %95 aralığı: piyasanın genel yükselişini eler."""
+    rng = random.Random(11)
+    diffs = sorted(statistics.fmean(rng.choice(a) for _ in a) - statistics.fmean(rng.choice(b) for _ in b) for _ in range(runs))
+    return {"diff": statistics.fmean(a) - statistics.fmean(b), "ci": (diffs[int(0.025 * runs)], diffs[int(0.975 * runs)])}
+
+
 def _group(returns: list[float], pending: int) -> dict[str, Any]:
     out: dict[str, Any] = {"n": len(returns), "pending": pending, "enough": len(returns) >= MIN_SAMPLE}
     if returns:
@@ -146,6 +153,7 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
         pending = {1: 0, 0: 0}
         missing = {1: 0, 0: 0}
         passed_t: list[float] = []
+        passed_nf: list[float] = []   # kontrol: sinyal VERMEYEN, aynı canlı satış testinden geçenler
         clean: list[float] = []    # canlı satış testini VEYA geriye dönük testi geçenler
         passed: list[float] = []   # sinyal verenlerden satış testini geçenler
         sold: list[float] = []   # yalnızca sinyal verenlerden, havuzda gerçek satış görülmüş olanlar
@@ -171,6 +179,8 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
                 if fired and live_pass:
                     passed.append(-1.0 - GAS_USDT / SIZE_USDT)
                     passed_t.append(entry_t)
+                if not fired and live_pass:
+                    passed_nf.append(-1.0 - GAS_USDT / SIZE_USDT)
                 if fired and (live_pass or retro_pass):
                     clean.append(-1.0 - GAS_USDT / SIZE_USDT)
                 continue
@@ -198,10 +208,15 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
             if fired and live_pass:
                 passed.append(ret)
                 passed_t.append(entry_t)
+            if not fired and live_pass:
+                passed_nf.append(ret)
             if fired and (live_pass or retro_pass):
                 clean.append(ret)
         gp = _group(passed, 0)
         gp["days"] = (max(passed_t) - min(passed_t)) / 86400 if passed_t else 0.0
+        gc = _group(passed_nf, 0)
+        gp["control"] = gc                                                         # aynı testten geçen sinyal vermeyenler
+        gp["vs_control"] = _diff_ci(passed, passed_nf) if len(passed) >= 5 and len(passed_nf) >= 5 else None
         result["holds"][str(hold)] = {"fired": _group(buckets[1], pending[1]), "not_fired": _group(buckets[0], pending[0]),
                                   "fired_sold": _group(sold, 0),
                                   "fired_pass": gp, "fired_clean": _group(clean, 0)}

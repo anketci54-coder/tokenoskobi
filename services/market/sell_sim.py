@@ -143,8 +143,8 @@ def run_pending(db: sqlite3.Connection, rpc: Rpc, usdt: str, now: float | None =
     try:
         ensure_columns(db)
         rows = db.execute(
-            "SELECT pair, token, quote, COALESCE(sim_tries, 0) FROM signals WHERE rule='MOM30' AND fired=1 AND sim_status IS NULL AND entry_t > ?"
-            " ORDER BY entry_t LIMIT ?", (now - WINDOW_SEC, MAX_PER_CYCLE)).fetchall()
+            "SELECT pair, token, quote, COALESCE(sim_tries, 0) FROM signals WHERE rule='MOM30' AND sim_status IS NULL AND entry_t > ?"
+            " ORDER BY fired DESC, entry_t LIMIT ?", (now - WINDOW_SEC, MAX_PER_CYCLE)).fetchall()
         done = 0
         for pair, token, quote, tries in rows:
             try:
