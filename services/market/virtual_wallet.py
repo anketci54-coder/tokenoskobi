@@ -65,6 +65,7 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
     peak = START_CASH
     max_dd = 0.0
     log: list[dict[str, Any]] = []
+    curve: list[tuple[float, float]] = [(START_T, START_CASH)]
     for t, kind, i in events:
         if t > now:
             continue
@@ -80,7 +81,8 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
                 continue
             cash -= size + GAS_USDT
             open_cost += size
-            taken[i] = {"size": size, "slip_pct": 100 * size / p["pool_usdt"]}
+            taken[i] = {"size": size, "slip_pct": 100 * size / p["pool_usdt"], "token": p["token"], "t_in": p["t_in"], "t_out": p["t_out"],
+                        "state": "open", "pnl": None}
             continue
         pos = taken.get(i)
         if pos is None or pos.get("done"):
@@ -89,6 +91,7 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
         if p["watch_until"] is None or p["watch_until"] < end:
             unresolved += 1
             pos["done"] = True
+            pos["state"] = "unresolved"
             open_cost -= pos["size"]
             unres_cost += pos["size"]
             continue                              # izleme ufku kapsamıyor: bilinmiyor, "belirsiz" olarak maliyetinden ayrı tutulur
@@ -102,6 +105,7 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
             if ret is None or price_out is None:
                 unresolved += 1
                 pos["done"] = True
+                pos["state"] = "unresolved"
                 open_cost -= size
                 unres_cost += size
                 continue
@@ -110,10 +114,13 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
         cash += proceeds
         open_cost -= size
         pos["done"] = True
+        pos["state"] = "closed"
+        pos["pnl"] = proceeds - size - GAS_USDT
         closed += 1
         wins += 1 if proceeds > size + GAS_USDT else 0
         log.append({"token": p["token"], "t_out": t, "size": size, "pnl": proceeds - size - GAS_USDT})
-        equity = cash + open_cost
+        equity = cash + open_cost + unres_cost
+        curve.append((t, equity))
         peak = max(peak, equity)
         max_dd = max(max_dd, (peak - equity) / peak)
     open_n = sum(1 for pos in taken.values() if not pos.get("done"))
@@ -122,7 +129,8 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
             "taken": len(taken), "closed": closed, "open": open_n, "unresolved": unresolved, "wins": wins,
             "skipped_cash": skipped_cash, "skipped_small": skipped_small, "skipped_nodata": nodata,
             "cash": cash, "open_cost": open_cost, "unresolved_cost": unres_cost, "equity": equity, "equity_worst": cash + open_cost, "pnl_pct": 100 * (equity / START_CASH - 1),
-            "max_drawdown_pct": 100 * max_dd, "last": log[-5:],
+            "max_drawdown_pct": 100 * max_dd, "last": log[-5:], "curve": curve[-80:],
+            "positions": sorted(taken.values(), key=lambda x: -x["t_in"])[:12],
             "avg_size": (sum(pos["size"] for pos in taken.values()) / len(taken)) if taken else 0.0,
             "avg_slip_pct": (sum(pos["slip_pct"] for pos in taken.values()) / len(taken)) if taken else 0.0,
             "started": now >= START_T}
