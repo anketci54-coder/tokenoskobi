@@ -16,6 +16,8 @@ import statistics
 import time
 from typing import Any
 
+from services.market.sell_sim import SIM_VERSION    # tek kaynak: ölçüm mantığı değişince orada artırılır; eski sürüm sonuçları sayılmaz
+
 RULE = "MOM30"
 ENTRY_MIN = 30
 MOM_LO, MOM_HI = 0.10, 0.50
@@ -26,7 +28,6 @@ MIN_SAMPLE = 30
 DECISION_N = 60            # karar için canlı satış testini geçen en az bu kadar sinyal
 DECISION_DAYS = 14         # ve en az bu kadar takvim günü (tek piyasa rejimi riskine karşı)
 SIZE_USDT = 10.0
-SIM_VERSION = 2                      # sell_sim.SIM_VERSION ile aynı (iki bloklu sabit blok); eski sürüm sonuçları sayılmaz
 SELLS_OK = "OK:SELLS_OBSERVED"
 GAS_USDT = 0.30            # VARSAYIM: BSC'de bir swap için ~0,30 USDT (ölçülmedi); alım ve satım için ayrı düşülür
 

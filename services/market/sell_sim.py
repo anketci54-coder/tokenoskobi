@@ -25,7 +25,7 @@ MAX_PER_CYCLE = 4
 MAX_TRIES = 3
 
 DECIMALS_CALL = "0x313ce567"
-SIM_VERSION = 2                                               # 1 = tek bloklu eski sürüm (PR #71), 2 = iki bloklu sabit blok
+SIM_VERSION = 3                                               # 1 = tek bloklu (PR #71), 2 = iki bloklu ama bozuk ince havuz probu, 3 = düzeltilmiş prob. Ölçüm mantığı değişince artırılır
 PROBE_DIV = 10                                                # fiyat etkisi: 0,02 BNB'lik alım, 0,002 BNB'lik alımın 10 katıyla karşılaştırılır (çok küçük miktar yuvarlamayı bozar)
 THIN_IMPACT = 0.10                                            # 0,02 BNB'lik alım fiyatı bundan fazla oynatıyorsa havuz ince sayılır
 COLUMNS = (("sim_status", "TEXT"), ("sim_buy_tax", "REAL"), ("sim_rt_loss", "REAL"), ("sim_at", "REAL"), ("sim_tries", "INTEGER DEFAULT 0"), ("sim_decimals", "INTEGER"), ("retro_status", "TEXT"), ("sim_version", "INTEGER"), ("retro_version", "INTEGER"))
