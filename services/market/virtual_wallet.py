@@ -130,6 +130,7 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
         cash += proceeds
         open_cost -= size
         pos["done"] = True
+        pos["pulled"] = pos.get("pulled") or (proceeds <= 0)
         pos["state"] = "closed"
         pos["pnl"] = proceeds - size - GAS_USDT
         if proceeds > 0 and out is not None:

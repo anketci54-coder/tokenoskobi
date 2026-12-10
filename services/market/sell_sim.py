@@ -25,7 +25,9 @@ MAX_PER_CYCLE = 4
 MAX_TRIES = 3
 
 DECIMALS_CALL = "0x313ce567"
-COLUMNS = (("sim_status", "TEXT"), ("sim_buy_tax", "REAL"), ("sim_rt_loss", "REAL"), ("sim_at", "REAL"), ("sim_tries", "INTEGER DEFAULT 0"), ("sim_decimals", "INTEGER"), ("retro_status", "TEXT"))
+SIM_VERSION = 2                                               # 1 = tek bloklu eski sürüm (PR #71), 2 = iki bloklu sabit blok
+THIN_IMPACT = 0.10                                            # 0,02 BNB'lik alım fiyatı bundan fazla oynatıyorsa havuz ince sayılır
+COLUMNS = (("sim_status", "TEXT"), ("sim_buy_tax", "REAL"), ("sim_rt_loss", "REAL"), ("sim_at", "REAL"), ("sim_tries", "INTEGER DEFAULT 0"), ("sim_decimals", "INTEGER"), ("retro_status", "TEXT"), ("sim_version", "INTEGER"), ("retro_version", "INTEGER"))
 
 
 def _u(n: int) -> str:
@@ -91,7 +93,8 @@ def check_token(rpc: Rpc, token: str, quote: str, usdt: str) -> dict[str, Any]:
         {"from": FAKE, "to": token, "data": _data_balance(FAKE)},
         {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
         {"from": FAKE, "to": token, "data": _data_balance(FAKE)},
-        {"from": FAKE, "to": token, "data": DECIMALS_CALL}]])[0]
+        {"from": FAKE, "to": token, "data": DECIMALS_CALL},
+        {"from": FAKE, "to": ROUTER, "data": _data_get_out(AMT_WEI // 1000, buy_path)}]])[0]
     decimals = _word(first[4]) if _ok(first[4]) else None
     if decimals is not None and not 0 <= decimals <= 36:
         decimals = None
@@ -102,6 +105,9 @@ def check_token(rpc: Rpc, token: str, quote: str, usdt: str) -> dict[str, Any]:
         return {"status": "NO_BUY", "buy_tax": None, "rt_loss": None, "decimals": decimals}
     got = after - before
     buy_tax = 1 - got / expected
+    small = _word(first[5]) if _ok(first[5]) else None
+    impact = (1 - expected / (1000 * small)) if small else None       # küçük alıma göre fiyat etkisi: havuz inceliği ölçüsü
+    thin = impact is None or impact > THIN_IMPACT
     buy_block, sell_block = _simulate(rpc, block, [
         [{"from": FAKE, "to": WBNB, "data": _data_balance(FAKE)},
          {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
@@ -110,13 +116,17 @@ def check_token(rpc: Rpc, token: str, quote: str, usdt: str) -> dict[str, Any]:
          {"from": FAKE, "to": WBNB, "data": _data_balance(FAKE)}]])
     if not (_ok(buy_block[0]) and _ok(buy_block[1])):
         return {"status": "NO_BUY", "buy_tax": buy_tax, "rt_loss": None, "decimals": decimals}
-    if not (_ok(buy_block[2]) and _ok(sell_block[0])):
+    approved = _word(buy_block[2])
+    if not (_ok(buy_block[2]) and _ok(sell_block[0])) or approved == 0:      # approve false dönerse de satış yok sayılır
         return {"status": "NO_SELL", "buy_tax": buy_tax, "rt_loss": None, "decimals": decimals}
+    if not _ok(sell_block[1]):
+        raise ValueError("balance read failed")
     start, end = _word(buy_block[0]), _word(sell_block[1])
     if start is None or end is None:
         raise ValueError("no balance reading")
     loss = 1 - (end - start) / AMT_WEI
-    return {"status": "PASS" if loss < PASS_MAX_LOSS else "HIGH_LOSS", "buy_tax": buy_tax, "rt_loss": loss, "decimals": decimals}
+    status = "THIN_POOL" if thin else "PASS" if loss < PASS_MAX_LOSS else "HIGH_LOSS"    # ince havuzda kendi alımımız vergiyi gizler: PASS verilmez
+    return {"status": status, "buy_tax": buy_tax, "rt_loss": loss, "decimals": decimals, "impact": impact}
 
 
 def ensure_columns(db: sqlite3.Connection) -> None:
@@ -143,8 +153,8 @@ def run_pending(db: sqlite3.Connection, rpc: Rpc, usdt: str, now: float | None =
                 db.execute("UPDATE signals SET sim_tries=?, sim_status=CASE WHEN ?>=? THEN 'ERROR' END, sim_at=CASE WHEN ?>=? THEN ? END"
                            " WHERE pair=? AND rule='MOM30'", (tries, tries, MAX_TRIES, tries, MAX_TRIES, now, pair))
                 continue
-            db.execute("UPDATE signals SET sim_status=?, sim_buy_tax=?, sim_rt_loss=?, sim_decimals=?, sim_at=? WHERE pair=? AND rule='MOM30'",
-                       (res["status"], res["buy_tax"], res["rt_loss"], res.get("decimals"), now, pair))
+            db.execute("UPDATE signals SET sim_status=?, sim_buy_tax=?, sim_rt_loss=?, sim_decimals=?, sim_version=?, sim_at=? WHERE pair=? AND rule='MOM30'",
+                       (res["status"], res["buy_tax"], res["rt_loss"], res.get("decimals"), SIM_VERSION, now, pair))
             done += 1
         db.commit()
         return done
@@ -152,19 +162,23 @@ def run_pending(db: sqlite3.Connection, rpc: Rpc, usdt: str, now: float | None =
         return 0
 
 
-def run_retro(db: sqlite3.Connection, rpc: Rpc, usdt: str, limit: int = 200) -> int:
-    """Satış testi başlamadan ÖNCE verilmiş sinyaller için tek seferlik, BUGÜNKÜ durumla ölçüm (retro_status).
-    Dikkat: bugünkü durum o günkü durum olmayabilir (sonradan kilitlenen/çekilen tokenlar); bu yüzden canlı sonuçlardan ayrı tutulur."""
+def run_retro(db: sqlite3.Connection, rpc: Rpc, usdt: str, limit: int = 200, now: float | None = None) -> int:
+    """Satış testi başlamadan ÖNCE verilmiş sinyaller için BUGÜNKÜ durumla ölçüm (retro_status, canlı sonuçlardan ayrı).
+    Dikkat: bugünkü durum o günkü durum olmayabilir (sonradan kilitlenen/çekilen tokenlar, boşalmış havuzlar -> THIN_POOL).
+    Canlı pencerede olan sinyaller atlanır; eski sürümle ölçülenler yeniden ölçülür."""
+    now = time.time() if now is None else now
     ensure_columns(db)
-    rows = db.execute("SELECT pair, token, quote FROM signals WHERE rule='MOM30' AND fired=1 AND sim_status IS NULL AND retro_status IS NULL"
-                      " ORDER BY entry_t LIMIT ?", (limit,)).fetchall()
+    rows = db.execute("SELECT pair, token, quote FROM signals WHERE rule='MOM30' AND fired=1 AND sim_status IS NULL AND entry_t <= ?"
+                      " AND (retro_status IS NULL OR COALESCE(retro_version, 1) < ?) ORDER BY entry_t LIMIT ?",
+                      (now - WINDOW_SEC, SIM_VERSION, limit)).fetchall()
     done = 0
     for pair, token, quote in rows:
         try:
             res = check_token(rpc, token, quote, usdt)
         except Exception:
             continue
-        db.execute("UPDATE signals SET retro_status=?, sim_decimals=COALESCE(sim_decimals, ?) WHERE pair=? AND rule='MOM30'", (res["status"], res.get("decimals"), pair))
+        db.execute("UPDATE signals SET retro_status=?, retro_version=?, sim_decimals=COALESCE(sim_decimals, ?) WHERE pair=? AND rule='MOM30'",
+                   (res["status"], SIM_VERSION, res.get("decimals"), pair))
         done += 1
     db.commit()
     return done

@@ -33,10 +33,10 @@ class FakeRpc:
         return self.queue.pop(0)
 
 
-def rpc_for(buy_got=1000, expected=1000, back=ss.AMT_WEI * 0.99, sell_ok=True, buy_ok=True, approve_ok=True, pre_wbnb=5, decimals=18):
-    first = [ok(expected), ok(0), ok() if buy_ok else BAD, ok(buy_got), ok(decimals)]
-    second = [[ok(pre_wbnb), ok() if buy_ok else BAD, ok() if approve_ok else BAD],
-              [ok() if sell_ok else BAD, ok(pre_wbnb + int(back))]]
+def rpc_for(buy_got=1000, expected=1000, back=ss.AMT_WEI * 0.99, sell_ok=True, buy_ok=True, approve_ok=True, pre_wbnb=5, decimals=18, small=1, approve_ret=1, balance_ok=True):
+    first = [ok(expected), ok(0), ok() if buy_ok else BAD, ok(buy_got), ok(decimals), ok(small)]
+    second = [[ok(pre_wbnb), ok() if buy_ok else BAD, ok(approve_ret) if approve_ok else BAD],
+              [ok() if sell_ok else BAD, ok(pre_wbnb + int(back)) if balance_ok else BAD]]
     return FakeRpc(first, second)
 
 
@@ -68,6 +68,18 @@ class CheckTokenTests(unittest.TestCase):
         ss.check_token(rpc, TOKEN, ss.WBNB, USDT)
         self.assertEqual(rpc.blocks, ["0x10", "0x10"])          # iki simülasyon da aynı sabit blokta
         self.assertEqual(rpc.shapes, [1, 2])                    # alım ile satım ayrı bloklarda
+
+    def test_thin_pool_never_passes(self):
+        r = ss.check_token(rpc_for(small=2), TOKEN, ss.WBNB, USDT)                 # 0,02 BNB'lik alım fiyatı %50 oynatıyor
+        self.assertEqual(r["status"], "THIN_POOL")
+        self.assertAlmostEqual(r["impact"], 0.5)
+
+    def test_approve_returning_false_is_no_sell(self):
+        self.assertEqual(ss.check_token(rpc_for(approve_ret=0), TOKEN, ss.WBNB, USDT)["status"], "NO_SELL")
+
+    def test_failed_final_balance_read_is_an_error_not_a_result(self):
+        with self.assertRaises(ValueError):
+            ss.check_token(rpc_for(balance_ok=False), TOKEN, ss.WBNB, USDT)
 
     def test_decimals_are_reported(self):
         self.assertEqual(ss.check_token(rpc_for(decimals=9), TOKEN, ss.WBNB, USDT)["decimals"], 9)
@@ -107,9 +119,22 @@ class RunPendingTests(unittest.TestCase):
 
     def test_retro_marks_old_signals_separately_from_live_results(self):
         db = signals_db()
-        self.assertEqual(ss.run_retro(db, rpc_for(), USDT), 1)
+        self.assertEqual(ss.run_retro(db, rpc_for(), USDT, now=1000.0 + ss.WINDOW_SEC + 10), 1)
         self.assertEqual(db.execute("SELECT retro_status, sim_status FROM signals").fetchone(), ("PASS", None))
-        self.assertEqual(ss.run_retro(db, rpc_for(), USDT), 0)                           # bir kez
+        self.assertEqual(ss.run_retro(db, rpc_for(), USDT, now=1000.0 + ss.WINDOW_SEC + 10), 0)                           # bir kez
+
+    def test_retro_skips_live_window_and_redoes_old_versions(self):
+        db = signals_db()
+        self.assertEqual(ss.run_retro(db, rpc_for(), USDT, now=1100.0), 0)                  # canlı pencerede: retro yapılmaz
+        self.assertEqual(ss.run_retro(db, rpc_for(), USDT, now=1000.0 + ss.WINDOW_SEC + 10), 1)
+        db.execute("UPDATE signals SET retro_version=1")                                    # eski sürümle ölçülmüş
+        self.assertEqual(ss.run_retro(db, rpc_for(small=2), USDT, now=1000.0 + ss.WINDOW_SEC + 10), 1)
+        self.assertEqual(db.execute("SELECT retro_status, retro_version FROM signals").fetchone(), ("THIN_POOL", ss.SIM_VERSION))
+
+    def test_live_result_records_version(self):
+        db = signals_db()
+        ss.run_pending(db, rpc_for(), USDT, now=1100.0)
+        self.assertEqual(db.execute("SELECT sim_version FROM signals").fetchone()[0], ss.SIM_VERSION)
 
     def test_missing_table_never_raises(self):
         self.assertEqual(ss.run_pending(sqlite3.connect(":memory:"), rpc_for(), USDT, now=1.0), 0)

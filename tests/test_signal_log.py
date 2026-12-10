@@ -96,13 +96,45 @@ class SellTestGroupTests(unittest.TestCase):
     def test_live_pass_and_retro_pass_are_separate_groups(self):
         db = make([(0.0, "KEPT", pts(1.2)), (0.0, "KEPT", pts(1.2)), (0.0, "KEPT", pts(1.2))])
         sl.record_signals(db, now=1900.0)
-        for col in ("sim_status TEXT", "retro_status TEXT"):
+        for col in ("sim_status TEXT", "retro_status TEXT", "sim_version INTEGER", "retro_version INTEGER"):
             db.execute("ALTER TABLE signals ADD COLUMN " + col)
-        db.execute("UPDATE signals SET sim_status='PASS' WHERE pair='p0'")                              # canlı test geçti
-        db.execute("UPDATE signals SET retro_status='PASS' WHERE pair='p1'")                            # eski sinyal, bugünkü testle geçti
-        db.execute("UPDATE signals SET retro_status='NO_SELL' WHERE pair='p2'")
+        db.execute("UPDATE signals SET sim_status='PASS', sim_version=2 WHERE pair='p0'")               # canlı test geçti
+        db.execute("UPDATE signals SET retro_status='PASS', retro_version=2 WHERE pair='p1'")           # eski sinyal, bugünkü testle geçti
+        db.execute("UPDATE signals SET retro_status='NO_SELL', retro_version=2 WHERE pair='p2'")
         g = sl.stats(db, now=8 * H)["holds"]["360"]
         self.assertEqual((g["fired"]["n"], g["fired_pass"]["n"], g["fired_clean"]["n"]), (3, 1, 2))   # karar rozeti yalnızca canlı grubu sayar
+
+
+class SellTestVersionTests(unittest.TestCase):
+    def _db(self):
+        db = make([(0.0, "KEPT", pts(1.2)), (0.0, "KEPT", pts(1.2))])
+        sl.record_signals(db, now=1900.0)
+        for col in ("sim_status TEXT", "retro_status TEXT", "sim_version INTEGER", "retro_version INTEGER"):
+            db.execute("ALTER TABLE signals ADD COLUMN " + col)
+        return db
+
+    def test_old_version_results_do_not_count_and_are_labelled(self):
+        db = self._db()
+        db.execute("UPDATE signals SET sim_status='PASS' WHERE pair='p0'")                    # sürüm yok = eski tek bloklu sürüm
+        db.execute("UPDATE signals SET retro_status='PASS', retro_version=1 WHERE pair='p1'")
+        out = sl.stats(db, now=8 * H)
+        g = out["holds"]["360"]
+        self.assertEqual((g["fired_pass"]["n"], g["fired_clean"]["n"]), (0, 0))
+        self.assertEqual(out["sim"].get("OLD_VERSION"), 1)
+
+    def test_decision_fields(self):
+        db = self._db()
+        db.execute("UPDATE signals SET sim_status='PASS', sim_version=2")
+        out = sl.stats(db, now=8 * H)
+        self.assertEqual((out["decision"]["n"], out["decision"]["days"]), (60, 14))
+        self.assertIn("days", out["holds"]["360"]["fired_pass"])
+        self.assertIn("top_share", out["holds"]["360"]["fired_pass"])
+
+    def test_permanently_missing_entry_is_counted_not_pending(self):
+        db = make([(0.0, "KEPT", [(0.0, 1e6, 1e6), (1800.0, 1.2e6, 1e6)])])               # değerlendirmeden sonra okuma hiç gelmedi
+        sl.record_signals(db, now=1900.0)
+        g = sl.stats(db, now=8 * H)["holds"]["360"]["fired"]
+        self.assertEqual((g["n"], g["pending"], g["missing"]), (0, 0, 1))
 
 
 class AuditFixTests(unittest.TestCase):
