@@ -81,7 +81,7 @@ table.tr td.r,table.tr th.r{text-align:right}
     <div class="pn"><h2>Sanal cüzdan eğrisi</h2><div class="sub">1000 USDT ile başlayan kâğıt üstü bakiye. Yalnızca kapanan işlemler eğriye işlenir.</div><div id="curve"></div></div>
     <div class="pn"><h2>Kural testi: 30 sonuca doğru</h2><div class="sub">Kural: inceledikten 30 dakika sonra fiyat %10–50 yükselmişse sinyal. 6 saat sonrası ölçülür.</div><div id="ruletest"></div></div>
   </div>
-  <div class="pn"><h2>Sanal cüzdan işlemleri</h2><div class="sub">Son 12 sanal alım. Açık işlemin sonucu 6 saat dolunca belli olur. Tutarlar gas (0,30 USDT) düşülmüş net sonuçtur.</div><div class="twrap" id="trades"></div></div>
+  <div class="pn"><h2>Sanal cüzdan işlemleri</h2><div class="sub">Son 12 sanal alım. Açık işlemlerde "≈" ile gösterilen kâr/zarar, o an satsaydık alacağımız tahmini tutardır (komisyon, %10 vergi ve gas düşülmüş); kesin sonuç 6 saat dolunca belli olur. Fiyatlar token başına dolar.</div><div class="twrap" id="trades"></div></div>
 </div>
 
 <div class="pn hero">
@@ -185,6 +185,7 @@ function resultRows(list){
 
 const fmt = (x, n) => x.toLocaleString("tr-TR", {minimumFractionDigits: n || 0, maximumFractionDigits: n || 0});
 const sgn = (x, n) => (x > 0 ? "+" : x < 0 ? "−" : "") + fmt(Math.abs(x), n);
+const px = x => x === null || x === undefined ? "—" : x >= 1 ? fmt(x, 4) : x >= 0.0001 ? x.toLocaleString("tr-TR", {maximumSignificantDigits: 3}) : x.toExponential(2).replace(".", ",");
 const cls = x => x > 0.005 ? "pos" : x < -0.005 ? "neg" : "neu";
 const SVGNS = "http://www.w3.org/2000/svg";
 function sv(tag, attrs){ const e = document.createElementNS(SVGNS, tag); Object.keys(attrs || {}).forEach(k => e.setAttribute(k, attrs[k])); return e; }
@@ -243,7 +244,7 @@ function renderTrades(box, W){
   const list = (W && W.positions) || [];
   if(!list.length){ box.appendChild(el("div", "mu", "Henüz sanal işlem yok.")); return; }
   const t = el("table", "tr"), head = el("tr");
-  [["Token", ""], ["Tutar", "r"], ["Giriş", ""], ["Durum", ""], ["Sonuç", "r"]].forEach(c => head.appendChild(el("th", c[1], c[0])));
+  [["Token", ""], ["Tutar", "r"], ["Giriş (fiyat · saat)", ""], ["Şu an / çıkış fiyatı", "r"], ["Fiyat değişimi", "r"], ["Durum", ""], ["Kâr / zarar", "r"]].forEach(c => head.appendChild(el("th", c[1], c[0])));
   const th = el("thead"); th.appendChild(head); t.appendChild(th);
   const tb = el("tbody"), now = Date.now() / 1000;
   list.forEach(r => {
@@ -251,10 +252,16 @@ function renderTrades(box, W){
     tk.appendChild(el("strong", "", r.symbol || "?")); const a = el("span", "addr", "  " + r.token.slice(0, 6) + "…" + r.token.slice(-4)); a.title = r.token; tk.appendChild(a);
     tr.appendChild(tk);
     tr.appendChild(el("td", "r", fmt(r.size, 1) + " USDT"));
-    tr.appendChild(el("td", "", new Date(r.t_in * 1000).toLocaleString("tr-TR", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})));
+    tr.appendChild(el("td", "", px(r.entry_price) + " $ · " + new Date(r.t_in * 1000).toLocaleString("tr-TR", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})));
+    const last = r.state === "closed" ? r.exit_price : r.now_price;
+    tr.appendChild(el("td", "r", r.pulled ? "havuz çekildi" : last === null || last === undefined ? (r.state === "closed" ? "havuz çekildi" : "—") : px(last) + " $"));
+    const chg = (last !== null && last !== undefined && r.entry_price) ? 100 * (last / r.entry_price - 1) : null;
+    tr.appendChild(el("td", "r " + (chg === null ? "mu" : cls(chg)), chg === null ? "—" : "%" + sgn(chg, 1)));
     const st = r.state === "closed" ? "Kapandı" : r.state === "unresolved" ? "Belirsiz" : "Açık · " + dur(r.t_out - now) + " kaldı";
     tr.appendChild(el("td", "", st));
-    const res = el("td", "r " + (r.pnl === null ? "mu" : cls(r.pnl)), r.pnl === null ? "—" : sgn(r.pnl, 2) + " USDT");
+    const val = r.state === "closed" ? r.pnl : r.unrealized, est = r.state !== "closed";
+    const res = el("td", "r " + (val === null || val === undefined ? "mu" : cls(val)), val === null || val === undefined ? "—" : (est ? "≈ " : "") + sgn(val, 2) + " USDT");
+    if(est && val !== null && val !== undefined) res.title = "Tahmini: bugünkü havuzdan şimdi satsaydık (komisyon, %10 vergi ve gas düşülmüş)";
     tr.appendChild(res); tb.appendChild(tr);
   });
   t.appendChild(tb); box.appendChild(t);
@@ -263,7 +270,7 @@ function renderDash(d){
   const W = d.wallet, S = d.signals, tiles = clear($("tiles"));
   if(W && W.started !== false){
     const pnl = W.equity - W.start_cash;
-    tiles.appendChild(tile("Sanal cüzdan", fmt(W.equity, 1) + " USDT", sgn(pnl, 1) + " USDT (%" + sgn(W.pnl_pct, 1) + ") · başlangıç " + fmt(W.start_cash), cls(pnl)));
+    tiles.appendChild(tile("Sanal cüzdan", fmt(W.equity, 1) + " USDT", sgn(pnl, 1) + " USDT (%" + sgn(W.pnl_pct, 1) + ") · başlangıç " + fmt(W.start_cash) + (W.open && W.equity_est !== undefined ? " · açık işlemlerle tahmini anlık: " + fmt(W.equity_est, 1) + " USDT" : ""), cls(pnl)));
     tiles.appendChild(tile("Açık işlem", String(W.open), W.open ? fmt(W.open_cost) + " USDT şu an piyasada" : "şu an açık pozisyon yok"));
     tiles.appendChild(tile("Kapanan işlem", String(W.closed), W.closed ? "kârlı " + W.wins + " / " + W.closed : "ilk sonuç alımdan 6 saat sonra"));
   } else tiles.appendChild(tile("Sanal cüzdan", "Bekliyor", "10 Aralık 00:00'da başlar"));
