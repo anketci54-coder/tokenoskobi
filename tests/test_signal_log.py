@@ -98,9 +98,9 @@ class SellTestGroupTests(unittest.TestCase):
         sl.record_signals(db, now=1900.0)
         for col in ("sim_status TEXT", "retro_status TEXT", "sim_version INTEGER", "retro_version INTEGER"):
             db.execute("ALTER TABLE signals ADD COLUMN " + col)
-        db.execute("UPDATE signals SET sim_status='PASS', sim_version=2 WHERE pair='p0'")               # canlı test geçti
-        db.execute("UPDATE signals SET retro_status='PASS', retro_version=2 WHERE pair='p1'")           # eski sinyal, bugünkü testle geçti
-        db.execute("UPDATE signals SET retro_status='NO_SELL', retro_version=2 WHERE pair='p2'")
+        db.execute("UPDATE signals SET sim_status='PASS', sim_version=" + str(sl.SIM_VERSION) + " WHERE pair='p0'")               # canlı test geçti
+        db.execute("UPDATE signals SET retro_status='PASS', retro_version=" + str(sl.SIM_VERSION) + " WHERE pair='p1'")           # eski sinyal, bugünkü testle geçti
+        db.execute("UPDATE signals SET retro_status='NO_SELL', retro_version=" + str(sl.SIM_VERSION) + " WHERE pair='p2'")
         g = sl.stats(db, now=8 * H)["holds"]["360"]
         self.assertEqual((g["fired"]["n"], g["fired_pass"]["n"], g["fired_clean"]["n"]), (3, 1, 2))   # karar rozeti yalnızca canlı grubu sayar
 
@@ -124,7 +124,7 @@ class SellTestVersionTests(unittest.TestCase):
 
     def test_decision_fields(self):
         db = self._db()
-        db.execute("UPDATE signals SET sim_status='PASS', sim_version=2")
+        db.execute("UPDATE signals SET sim_status='PASS', sim_version=" + str(sl.SIM_VERSION) + "")
         out = sl.stats(db, now=8 * H)
         self.assertEqual((out["decision"]["n"], out["decision"]["days"]), (60, 14))
         self.assertIn("days", out["holds"]["360"]["fired_pass"])
