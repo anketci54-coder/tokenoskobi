@@ -33,7 +33,7 @@ class FakeRpc:
         return self.queue.pop(0)
 
 
-def rpc_for(buy_got=1000, expected=1000, back=ss.AMT_WEI * 0.99, sell_ok=True, buy_ok=True, approve_ok=True, pre_wbnb=5, decimals=18, small=1, approve_ret=1, balance_ok=True):
+def rpc_for(buy_got=1000, expected=1000, back=ss.AMT_WEI * 0.99, sell_ok=True, buy_ok=True, approve_ok=True, pre_wbnb=5, decimals=18, small=100, approve_ret=1, balance_ok=True):
     first = [ok(expected), ok(0), ok() if buy_ok else BAD, ok(buy_got), ok(decimals), ok(small)]
     second = [[ok(pre_wbnb), ok() if buy_ok else BAD, ok(approve_ret) if approve_ok else BAD],
               [ok() if sell_ok else BAD, ok(pre_wbnb + int(back)) if balance_ok else BAD]]
@@ -70,9 +70,22 @@ class CheckTokenTests(unittest.TestCase):
         self.assertEqual(rpc.shapes, [1, 2])                    # alım ile satım ayrı bloklarda
 
     def test_thin_pool_never_passes(self):
-        r = ss.check_token(rpc_for(small=2), TOKEN, ss.WBNB, USDT)                 # 0,02 BNB'lik alım fiyatı %50 oynatıyor
+        r = ss.check_token(rpc_for(small=200), TOKEN, ss.WBNB, USDT)                # 0,02 BNB'lik alım fiyatı %50 oynatıyor
         self.assertEqual(r["status"], "THIN_POOL")
         self.assertAlmostEqual(r["impact"], 0.5)
+
+    def test_thin_pool_detection_matches_real_constant_product_math(self):
+        def amm_out(q_bnb, amount_bnb):                     # sabit çarpım: 1e24 token, %0,25 komisyon
+            return int(1e24 * amount_bnb * 0.9975 / (q_bnb + amount_bnb * 0.9975))
+        amt = ss.AMT_WEI / 1e18
+        for q_bnb, expected_status in ((0.01, "THIN_POOL"), (0.05, "THIN_POOL"), (0.12, "THIN_POOL"), (0.5, "PASS"), (20.0, "PASS"), (500.0, "PASS")):
+            r = ss.check_token(rpc_for(expected=amm_out(q_bnb, amt), small=amm_out(q_bnb, amt / ss.PROBE_DIV), buy_got=amm_out(q_bnb, amt)),
+                               TOKEN, ss.WBNB, USDT)
+            self.assertEqual(r["status"], expected_status, q_bnb)
+
+    def test_dust_rounding_of_the_probe_cannot_hide_a_thin_pool(self):
+        r = ss.check_token(rpc_for(expected=10**21, small=3), TOKEN, ss.WBNB, USDT)    # yuvarlama yüzünden aşırı büyük oran
+        self.assertNotEqual(r["status"], "PASS")
 
     def test_approve_returning_false_is_no_sell(self):
         self.assertEqual(ss.check_token(rpc_for(approve_ret=0), TOKEN, ss.WBNB, USDT)["status"], "NO_SELL")
@@ -128,7 +141,7 @@ class RunPendingTests(unittest.TestCase):
         self.assertEqual(ss.run_retro(db, rpc_for(), USDT, now=1100.0), 0)                  # canlı pencerede: retro yapılmaz
         self.assertEqual(ss.run_retro(db, rpc_for(), USDT, now=1000.0 + ss.WINDOW_SEC + 10), 1)
         db.execute("UPDATE signals SET retro_version=1")                                    # eski sürümle ölçülmüş
-        self.assertEqual(ss.run_retro(db, rpc_for(small=2), USDT, now=1000.0 + ss.WINDOW_SEC + 10), 1)
+        self.assertEqual(ss.run_retro(db, rpc_for(small=200), USDT, now=1000.0 + ss.WINDOW_SEC + 10), 1)
         self.assertEqual(db.execute("SELECT retro_status, retro_version FROM signals").fetchone(), ("THIN_POOL", ss.SIM_VERSION))
 
     def test_live_result_records_version(self):

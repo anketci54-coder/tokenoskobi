@@ -26,6 +26,7 @@ MAX_TRIES = 3
 
 DECIMALS_CALL = "0x313ce567"
 SIM_VERSION = 2                                               # 1 = tek bloklu eski sürüm (PR #71), 2 = iki bloklu sabit blok
+PROBE_DIV = 10                                                # fiyat etkisi: 0,02 BNB'lik alım, 0,002 BNB'lik alımın 10 katıyla karşılaştırılır (çok küçük miktar yuvarlamayı bozar)
 THIN_IMPACT = 0.10                                            # 0,02 BNB'lik alım fiyatı bundan fazla oynatıyorsa havuz ince sayılır
 COLUMNS = (("sim_status", "TEXT"), ("sim_buy_tax", "REAL"), ("sim_rt_loss", "REAL"), ("sim_at", "REAL"), ("sim_tries", "INTEGER DEFAULT 0"), ("sim_decimals", "INTEGER"), ("retro_status", "TEXT"), ("sim_version", "INTEGER"), ("retro_version", "INTEGER"))
 
@@ -94,7 +95,7 @@ def check_token(rpc: Rpc, token: str, quote: str, usdt: str) -> dict[str, Any]:
         {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
         {"from": FAKE, "to": token, "data": _data_balance(FAKE)},
         {"from": FAKE, "to": token, "data": DECIMALS_CALL},
-        {"from": FAKE, "to": ROUTER, "data": _data_get_out(AMT_WEI // 1000, buy_path)}]])[0]
+        {"from": FAKE, "to": ROUTER, "data": _data_get_out(AMT_WEI // PROBE_DIV, buy_path)}]])[0]
     decimals = _word(first[4]) if _ok(first[4]) else None
     if decimals is not None and not 0 <= decimals <= 36:
         decimals = None
@@ -106,8 +107,8 @@ def check_token(rpc: Rpc, token: str, quote: str, usdt: str) -> dict[str, Any]:
     got = after - before
     buy_tax = 1 - got / expected
     small = _word(first[5]) if _ok(first[5]) else None
-    impact = (1 - expected / (1000 * small)) if small else None       # küçük alıma göre fiyat etkisi: havuz inceliği ölçüsü
-    thin = impact is None or impact > THIN_IMPACT
+    impact = (1 - expected / (PROBE_DIV * small)) if small else None       # küçük alıma göre fiyat etkisi: havuz inceliği ölçüsü
+    thin = impact is None or impact > THIN_IMPACT or impact < -0.05     # sabit çarpımda etki >= 0 olmalı; negatifse okuma güvenilmez
     buy_block, sell_block = _simulate(rpc, block, [
         [{"from": FAKE, "to": WBNB, "data": _data_balance(FAKE)},
          {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
