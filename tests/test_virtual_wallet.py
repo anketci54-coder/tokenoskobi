@@ -81,3 +81,15 @@ class AuditFixTests(unittest.TestCase):
             db.executemany("INSERT INTO bnb_price VALUES(?,?)", [(T0, 600.0), (T0 + 6 * H, bnb_out)])
             return vw.simulate(db, now=T0 + 10 * H)["equity"]
         self.assertGreater(run(660.0), run(600.0))
+
+
+class DashboardDataTests(unittest.TestCase):
+    def test_positions_and_curve_for_panel(self):
+        db = make([(T0, 1e6, "KEPT", None, 1.5), (T0 + 60, 1e6, "KEPT", None, 1.0)])
+        r = vw.simulate(db, now=T0 + 6 * H + 30)               # ilki kapandı, ikincisi açık
+        states = sorted(p["state"] for p in r["positions"])
+        self.assertEqual(states, ["closed", "open"])
+        closed = next(p for p in r["positions"] if p["state"] == "closed")
+        self.assertIsNotNone(closed["pnl"])
+        self.assertEqual(r["curve"][0], (vw.START_T, vw.START_CASH))
+        self.assertEqual(len(r["curve"]), 2)

@@ -146,10 +146,16 @@ def _signals(db: sqlite3.Connection, now: float, packets_dir: Path | None) -> di
         return None
 
 
-def _wallet(db: sqlite3.Connection, now: float) -> dict[str, Any] | None:
+def _wallet(db: sqlite3.Connection, now: float, packets_dir: Path | None = None) -> dict[str, Any] | None:
     """Sanal cüzdan ileri testi; tablo yoksa None."""
     try:
-        return virtual_wallet.simulate(db, now)
+        w = virtual_wallet.simulate(db, now)
+        if w is None:
+            return None
+        for pos in w["positions"]:
+            row = db.execute("SELECT packet_id FROM analyses WHERE token = ?", (pos["token"],)).fetchone()
+            pos.update(_token_label(packets_dir, row[0] if row else None))
+        return w
     except (sqlite3.Error, ArithmeticError, ValueError):
         return None
 
@@ -202,7 +208,7 @@ def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None =
                         for r in survival_table(SimpleNamespace(db=db), now)]
         return {"available": True, "generated_at": now, "activity": _activity(db, news, now),
                 "decisions": decisions, "survival": survival, "outcomes": _outcomes(db),
-                "backtest": _backtest(db, now), "paper": _paper(db, now), "portfolio": _portfolio(db, now), "factors": _factors(db, now), "signals": _signals(db, now, packets_dir), "wallet": _wallet(db, now),
+                "backtest": _backtest(db, now), "paper": _paper(db, now), "portfolio": _portfolio(db, now), "factors": _factors(db, now), "signals": _signals(db, now, packets_dir), "wallet": _wallet(db, now, packets_dir),
                 "recent": recent, "min_sample": MIN_SAMPLE}
     finally:
         db.close()
