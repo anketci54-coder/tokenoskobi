@@ -117,3 +117,31 @@ class LivePnlTests(unittest.TestCase):
         pos = r["positions"][0]
         self.assertTrue(pos["pulled"])
         self.assertAlmostEqual(pos["unrealized"], -pos["size"] - vw.GAS_USDT)
+
+
+class SellTestFilterTests(unittest.TestCase):
+    def _db(self, statuses):
+        db = make([(T0 + i * 10, 1e6, "KEPT", None, 1.0) for i in range(len(statuses))])
+        db.execute("ALTER TABLE signals ADD COLUMN sim_status TEXT")
+        db.execute("ALTER TABLE signals ADD COLUMN sim_rt_loss REAL")
+        db.execute("ALTER TABLE signals ADD COLUMN sim_at REAL")
+        for i, st in enumerate(statuses):
+            db.execute("UPDATE signals SET sim_status=?, sim_at=? WHERE pair=?", (st, T0 + 5 if st else None, f"p{i}"))
+        return db
+
+    def test_filter_skips_failed_and_untested_after_first_result(self):
+        db = self._db(["PASS", "NO_SELL", None])
+        db.execute("UPDATE signals SET evaluated_at=?", (T0 + 100,))          # üçü de filtre başladıktan sonra
+        r = vw.simulate(db, now=T0 + 10 * H)
+        self.assertEqual((r["taken"], r["skipped_sim"]), (1, 2))
+
+    def test_signals_before_first_result_are_not_filtered(self):
+        db = self._db(["PASS", None])
+        db.execute("UPDATE signals SET evaluated_at=? WHERE pair='p1'", (T0 - 50,))   # test başlamadan önceki sinyal
+        r = vw.simulate(db, now=T0 + 10 * H)
+        self.assertEqual((r["taken"], r["skipped_sim"]), (2, 0))
+
+    def test_no_filter_without_any_result(self):
+        db = self._db([None, None])
+        r = vw.simulate(db, now=T0 + 10 * H)
+        self.assertEqual((r["taken"], r["skipped_sim"], r["sim_filter"]), (2, 0, False))

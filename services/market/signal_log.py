@@ -102,24 +102,30 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
     now = time.time() if now is None else now
     try:
         have = {r[1] for r in db.execute("PRAGMA table_info(signals)")}      # eski şemada (watcher henüz geçirmediyse) sütun olmayabilir
+        sim_expr = "s.sim_status" if "sim_status" in have else "NULL"
         sell_expr = ("COALESCE(s.sell_state, CASE WHEN a.attempts <= 1 THEN a.sell_state END)" if "sell_state" in have
                      else "CASE WHEN a.attempts <= 1 THEN a.sell_state END")
         rows = db.execute(
             "SELECT s.pair, s.token, s.entry_t, s.entry_liq, s.entry_tok, s.mom, s.fired, s.quote,"
             " p.status, p.decided_at, p.watch_until,"
-            " " + sell_expr +
+            " " + sell_expr + ", " + sim_expr +
             " FROM signals s JOIN pairs p ON p.pair = s.pair"
             " LEFT JOIN analyses a ON a.token = s.token WHERE s.rule=?",
             (RULE,)).fetchall()
         bnb = [(r[0], r[1]) for r in db.execute("SELECT t, usdt FROM bnb_price WHERE usdt>0 ORDER BY t")]
     except sqlite3.Error:
         return None
-    result: dict[str, Any] = {"rule": RULE, "total": len(rows), "fired": sum(r[6] for r in rows), "holds": {}}
+    sims: dict[str, int] = {}
+    for r in rows:
+        if r[6]:
+            sims[r[12] or "UNTESTED"] = sims.get(r[12] or "UNTESTED", 0) + 1
+    result: dict[str, Any] = {"rule": RULE, "total": len(rows), "fired": sum(r[6] for r in rows), "holds": {}, "sim": sims}
     for hold in HOLD_MIN:
         buckets: dict[int, list[float]] = {1: [], 0: []}
         pending = {1: 0, 0: 0}
+        passed: list[float] = []   # sinyal verenlerden satış testini geçenler
         sold: list[float] = []   # yalnızca sinyal verenlerden, havuzda gerçek satış görülmüş olanlar
-        for pair, _t, entry_t, q, tk, _m, fired, quote, status, decided, watch_until, sell_state in rows:
+        for pair, _t, entry_t, q, tk, _m, fired, quote, status, decided, watch_until, sell_state, sim in rows:
             end = entry_t + hold * 60
             if now < end or watch_until is None or watch_until < end:
                 pending[fired] += 1             # ufuk dolmadı veya izleme kapsamıyor: bilinmiyor
@@ -128,6 +134,8 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
                 buckets[fired].append(-1.0 - GAS_USDT / SIZE_USDT)   # en kötü durum: çekildi = tamamen kayıp, alım gazı da gitti
                 if fired and sell_state == SELLS_OK:
                     sold.append(-1.0 - GAS_USDT / SIZE_USDT)
+                if fired and sim == "PASS":
+                    passed.append(-1.0 - GAS_USDT / SIZE_USDT)
                 continue
             size, fx = SIZE_USDT, 1.0
             if quote.lower() == pf.WBNB.lower():
@@ -150,8 +158,11 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
             buckets[fired].append(ret)
             if fired and sell_state == SELLS_OK:
                 sold.append(ret)
+            if fired and sim == "PASS":
+                passed.append(ret)
         result["holds"][str(hold)] = {"fired": _group(buckets[1], pending[1]), "not_fired": _group(buckets[0], pending[0]),
-                                  "fired_sold": _group(sold, 0)}
+                                  "fired_sold": _group(sold, 0),
+                                  "fired_pass": _group(passed, 0)}
     return result
 
 
@@ -171,7 +182,7 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
     lines = [f"Canlı sinyal {st['rule']}: 30 dk sonra fiyat +%{MOM_LO*100:.0f}..+%{MOM_HI*100:.0f} ise sinyal (yalnızca bilgi). "
              f"Değerlendirilen {st['total']}, sinyal veren {st['fired']}.", ""]
     for hold, groups in st["holds"].items():
-        for name, label in (("fired", "sinyal veren"), ("fired_sold", "sinyal veren, satış görülmüş"), ("not_fired", "vermeyen")):
+        for name, label in (("fired", "sinyal veren"), ("fired_sold", "sinyal veren, satış görülmüş"), ("fired_pass", "sinyal veren, satış testini geçen"), ("not_fired", "vermeyen")):
             g = groups[name]
             if not g["n"]:
                 lines.append(f"  {int(hold)//60} sa, {label}: ölçülebilen yok (bekleyen {g['pending']})")

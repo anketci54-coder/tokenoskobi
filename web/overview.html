@@ -237,6 +237,9 @@ function renderRule(box, S){
   };
   box.appendChild(el("div", "mu", "Kârlı çıkan işlem oranı (6 saat tutulunca):"));
   box.appendChild(compare("Sinyal verenler", f, "#34f0be")); box.appendChild(compare("Vermeyenler", n, "#4b6a80"));
+  const ps = g.fired_pass;
+  if(ps && ps.n) box.appendChild(el("div", "mu", "Satış testini geçen sinyaller: " + ps.wins + "/" + ps.n + " kâr, ortalama %" + sgn(100 * ps.mean) + ", ortanca %" + sgn(100 * ps.median) + "."));
+  if(S.sim){ const t = S.sim, parts = Object.keys(t).map(k => (({PASS: "geçti", NO_SELL: "satış yok", NO_BUY: "alınamadı", HIGH_LOSS: "yüksek kayıp", ERROR: "ölçülemedi", UNTESTED: "testsiz"})[k] || k) + " " + t[k]); box.appendChild(el("div", "mu", "Satış testi sonuçları (sinyal verenler): " + parts.join(" · "))); }
   if(f.n) box.appendChild(el("small", "", "Sinyal verenlerde ortalama %" + sgn(100 * f.mean) + ", ortanca (tipik işlem) %" + sgn(100 * f.median) + ", havuzu çekilip tamamen kaybedilen " + f.total_loss + ". Vermeyenlerde ortalama %" + (n.n ? sgn(100 * n.mean) : "—") + ". Ortalamayı birkaç uç değer şişirebilir, ortancaya da bakın."));
 }
 function renderTrades(box, W){
@@ -244,7 +247,7 @@ function renderTrades(box, W){
   const list = (W && W.positions) || [];
   if(!list.length){ box.appendChild(el("div", "mu", "Henüz sanal işlem yok.")); return; }
   const t = el("table", "tr"), head = el("tr");
-  [["Token", ""], ["Tutar", "r"], ["Giriş (fiyat · saat)", ""], ["Şu an / çıkış fiyatı", "r"], ["Fiyat değişimi", "r"], ["Durum", ""], ["Kâr / zarar", "r"]].forEach(c => head.appendChild(el("th", c[1], c[0])));
+  [["Token", ""], ["Tutar", "r"], ["Giriş (fiyat · saat)", ""], ["Şu an / çıkış fiyatı", "r"], ["Fiyat değişimi", "r"], ["Satış testi", ""], ["Durum", ""], ["Kâr / zarar", "r"]].forEach(c => head.appendChild(el("th", c[1], c[0])));
   const th = el("thead"); th.appendChild(head); t.appendChild(th);
   const tb = el("tbody"), now = Date.now() / 1000;
   list.forEach(r => {
@@ -257,6 +260,11 @@ function renderTrades(box, W){
     tr.appendChild(el("td", "r", r.pulled ? "havuz çekildi" : last === null || last === undefined ? (r.state === "closed" ? "havuz çekildi" : "—") : px(last) + " $"));
     const chg = (last !== null && last !== undefined && r.entry_price) ? 100 * (last / r.entry_price - 1) : null;
     tr.appendChild(el("td", "r " + (chg === null ? "mu" : cls(chg)), chg === null ? "—" : "%" + sgn(chg, 1)));
+    const SIM = {PASS: ["✓ geçti", "pos"], NO_SELL: ["✗ satış yok", "neg"], NO_BUY: ["✗ alınamadı", "neg"], HIGH_LOSS: ["✗ yüksek kayıp", "neg"], ERROR: ["? ölçülemedi", "mu"]};
+    const sm = r.sim_status && SIM[r.sim_status] ? SIM[r.sim_status] : ["—", "mu"];
+    const smc = el("td", sm[1], sm[0]);
+    if(r.sim_rt_loss !== null && r.sim_rt_loss !== undefined) smc.title = "Al-sat simülasyonunda gidiş-dönüş kayıp %" + fmt(100 * r.sim_rt_loss, 1);
+    tr.appendChild(smc);
     const st = r.state === "closed" ? "Kapandı" : r.state === "unresolved" ? "Belirsiz" : "Açık · " + dur(r.t_out - now) + " kaldı";
     tr.appendChild(el("td", "", st));
     const val = r.state === "closed" ? r.pnl : r.unrealized, est = r.state !== "closed";
@@ -272,7 +280,7 @@ function renderDash(d){
     const pnl = W.equity - W.start_cash;
     tiles.appendChild(tile("Sanal cüzdan", fmt(W.equity, 1) + " USDT", sgn(pnl, 1) + " USDT (%" + sgn(W.pnl_pct, 1) + ") · başlangıç " + fmt(W.start_cash) + (W.open && W.equity_est !== undefined ? " · açık işlemlerle tahmini anlık: " + fmt(W.equity_est, 1) + " USDT" : ""), cls(pnl)));
     tiles.appendChild(tile("Açık işlem", String(W.open), W.open ? fmt(W.open_cost) + " USDT şu an piyasada" : "şu an açık pozisyon yok"));
-    tiles.appendChild(tile("Kapanan işlem", String(W.closed), W.closed ? "kârlı " + W.wins + " / " + W.closed : "ilk sonuç alımdan 6 saat sonra"));
+    tiles.appendChild(tile("Kapanan işlem", String(W.closed), (W.closed ? "kârlı " + W.wins + " / " + W.closed : "ilk sonuç alımdan 6 saat sonra") + (W.skipped_sim ? " · " + W.skipped_sim + " sinyal satış testinde elendi" : "")));
   } else tiles.appendChild(tile("Sanal cüzdan", "Bekliyor", "10 Aralık 00:00'da başlar"));
   const f = S && S.holds && S.holds["360"] ? S.holds["360"].fired : null, need = S ? S.min_sample : 30;
   tiles.appendChild(tile("Kural testi", f ? f.n + " / " + need : "—", "sonuçlanmış sinyal (karar için " + need + " gerekli)", "neu", f ? 100 * f.n / need : 0));
