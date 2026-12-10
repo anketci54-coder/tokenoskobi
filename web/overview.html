@@ -79,7 +79,7 @@ table.tr td.r,table.tr th.r{text-align:right}
   <div class="tiles" id="tiles"></div>
   <div class="two">
     <div class="pn"><h2>Sanal cüzdan eğrisi</h2><div class="sub">1000 USDT ile başlayan kâğıt üstü bakiye. Yalnızca kapanan işlemler eğriye işlenir.</div><div id="curve"></div></div>
-    <div class="pn"><h2>Kural testi: 30 sonuca doğru</h2><div class="sub">Kural: inceledikten 30 dakika sonra fiyat %10–50 yükselmişse sinyal. 6 saat sonrası ölçülür.</div><div id="ruletest"></div></div>
+    <div class="pn"><h2>Kural testi: 60 temiz sonuca ve 14 güne doğru</h2><div class="sub">Kural: inceledikten 30 dakika sonra fiyat %10–50 yükselmişse sinyal. 6 saat sonrası ölçülür.</div><div id="ruletest"></div></div>
   </div>
   <div class="pn"><h2>Sanal cüzdan işlemleri</h2><div class="sub">Son 12 sanal alım. Açık işlemlerde "≈" ile gösterilen kâr/zarar, o an satsaydık alacağımız tahmini tutardır (komisyon, %10 vergi ve gas düşülmüş); kesin sonuç 6 saat dolunca belli olur. Fiyatlar token başına dolar.</div><div class="twrap" id="trades"></div></div>
 </div>
@@ -221,27 +221,29 @@ function renderRule(box, S){
   clear(box);
   const g = S && S.holds && S.holds["360"] ? S.holds["360"] : null;
   if(!g){ box.appendChild(el("div", "mu", "Henüz sinyal kaydı yok")); return; }
-  const f = g.fired, n = g.not_fired, need = S.min_sample || 30;
+  const f = g.fired, n = g.not_fired, D = S.decision || {n: 60, days: 14, max_top_share: 0.3}, need = D.n;
   const verdict = el("span", "badge wait", "Karar için erken");
   const ps = g.fired_pass, cl = g.fired_clean;
-  const live = ps ? ps.n : 0;                        // karar yalnızca CANLI satış testini geçen sinyallere dayanır
-  if(live >= need){
-    const good = ps.ci && ps.ci[0] > 0 && ps.wins / ps.n >= 0.5 && ps.median > 0;
+  const live = ps ? ps.n : 0, days = ps && ps.days ? ps.days : 0;          // karar yalnızca CANLI satış testini geçen sinyallere dayanır
+  if(live >= need && days >= D.days){
+    const good = ps.ci && ps.ci[0] > 0 && ps.wins / ps.n >= 0.5 && ps.median > 0 && ps.mean_ex3 !== null && ps.mean_ex3 > 0 && (ps.top_share === null || ps.top_share <= D.max_top_share);
     verdict.className = "badge " + (good ? "good" : "bad"); verdict.textContent = good ? "Olumlu görünüyor (kesin kanıt değil)" : "Olumlu değil / belirsiz";
   }
   box.appendChild(verdict);
-  const p = el("div", "prog"), i = el("i"); i.style.width = Math.min(100, 100 * f.n / need) + "%"; p.appendChild(i); box.appendChild(p);
-  box.appendChild(el("div", "mu", "Karar için: satış testini geçen " + live + " / " + need + " sinyal (tüm sinyaller: " + f.n + ")" + (f.pending ? " · " + f.pending + " tanesi bekliyor" : "")));
+  const p = el("div", "prog"), i = el("i"); i.style.width = Math.min(100, 100 * live / need) + "%"; p.appendChild(i); box.appendChild(p);
+  box.appendChild(el("div", "mu", "Karar için: satış testini geçen " + live + " / " + need + " sinyal ve " + days.toFixed(1) + " / " + D.days + " gün (tuzaklar dahil tüm sinyaller: " + f.n + ")" + (f.pending ? " · " + f.pending + " tanesi bekliyor" : "") + (f.missing ? " · " + f.missing + " tanesinde fiyat verisi eksik" : "")));
   const compare = (name, grp, color) => {
     const row = el("div", "cmp"); row.appendChild(el("span", "", name));
     const b = el("div", "bar"), fill = el("i"); fill.style.width = grp.n ? Math.round(100 * grp.wins / grp.n) + "%" : "0%"; fill.style.background = color; b.appendChild(fill); row.appendChild(b);
     row.appendChild(el("span", "mu", grp.n ? grp.wins + "/" + grp.n + " kâr" : "—")); return row;
   };
   box.appendChild(el("div", "mu", "Kârlı çıkan işlem oranı (6 saat tutulunca):"));
-  box.appendChild(compare("Sinyal verenler", f, "#34f0be")); box.appendChild(compare("Vermeyenler", n, "#4b6a80"));
+  box.appendChild(compare("Sinyal verenler (tuzaklar dahil)", f, "#34f0be")); box.appendChild(compare("Vermeyenler", n, "#4b6a80"));
   if(cl && cl.n) box.appendChild(el("div", "mu", "Geriye dönük temizlenmiş grup (eski sinyaller bugünkü satış testiyle, yanlılık olabilir): " + cl.wins + "/" + cl.n + " kâr, ortalama %" + sgn(100 * cl.mean) + ", ortanca %" + sgn(100 * cl.median) + "."));
   if(ps && ps.n) box.appendChild(el("div", "mu", "Satış testini geçen sinyaller: " + ps.wins + "/" + ps.n + " kâr, ortalama %" + sgn(100 * ps.mean) + ", ortanca %" + sgn(100 * ps.median) + "."));
-  if(S.sim){ const t = S.sim, parts = Object.keys(t).map(k => (({PASS: "geçti", NO_SELL: "satış yok", NO_BUY: "alınamadı", HIGH_LOSS: "yüksek kayıp", ERROR: "ölçülemedi", UNTESTED: "testsiz"})[k] || k) + " " + t[k]); box.appendChild(el("div", "mu", "Satış testi sonuçları (sinyal verenler): " + parts.join(" · "))); }
+  const g12 = S.holds["720"];
+  if(g12 && g12.fired_clean && g12.fired_clean.n) box.appendChild(el("div", "mu", "12 saat tutulsaydı (temizlenmiş grup): " + g12.fired_clean.wins + "/" + g12.fired_clean.n + " kâr, ortanca %" + sgn(100 * g12.fired_clean.median) + ", tam kayıp " + g12.fired_clean.total_loss + ". Havuz sahipleri 6 saatten sonra sık çekiyor olabilir."));
+  if(S.sim){ const t = S.sim, parts = Object.keys(t).map(k => (({PASS: "geçti", NO_SELL: "satış yok", NO_BUY: "alınamadı", HIGH_LOSS: "yüksek kayıp", THIN_POOL: "ince havuz", OLD_VERSION: "eski sürüm, güvenilmez", ERROR: "ölçülemedi", UNTESTED: "testsiz"})[k] || k) + " " + t[k]); box.appendChild(el("div", "mu", "Satış testi sonuçları (sinyal verenler): " + parts.join(" · "))); }
   if(f.n) box.appendChild(el("small", "", "Sinyal verenlerde ortalama %" + sgn(100 * f.mean) + ", ortanca (tipik işlem) %" + sgn(100 * f.median) + ", havuzu çekilip tamamen kaybedilen " + f.total_loss + ". Vermeyenlerde ortalama %" + (n.n ? sgn(100 * n.mean) : "—") + ". Ortalamayı birkaç uç değer şişirebilir, ortancaya da bakın."));
 }
 function renderTrades(box, W){
@@ -259,10 +261,10 @@ function renderTrades(box, W){
     tr.appendChild(el("td", "r", fmt(r.size, 1) + " USDT"));
     tr.appendChild(el("td", "", px(r.entry_price) + " $ · " + new Date(r.t_in * 1000).toLocaleString("tr-TR", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"})));
     const last = r.state === "closed" ? r.exit_price : r.now_price;
-    tr.appendChild(el("td", "r", r.pulled ? "havuz çekildi" : last === null || last === undefined ? (r.state === "closed" ? "havuz çekildi" : "—") : px(last) + " $"));
+    tr.appendChild(el("td", "r", r.pulled ? "havuz çekildi" : last === null || last === undefined ? "—" : px(last) + " $"));
     const chg = (last !== null && last !== undefined && r.entry_price) ? 100 * (last / r.entry_price - 1) : null;
     tr.appendChild(el("td", "r " + (chg === null ? "mu" : cls(chg)), chg === null ? "—" : "%" + sgn(chg, 1)));
-    const SIM = {PASS: ["✓ geçti", "pos"], NO_SELL: ["✗ satış yok", "neg"], NO_BUY: ["✗ alınamadı", "neg"], HIGH_LOSS: ["✗ yüksek kayıp", "neg"], ERROR: ["? ölçülemedi", "mu"]};
+    const SIM = {PASS: ["✓ geçti", "pos"], NO_SELL: ["✗ satış yok", "neg"], NO_BUY: ["✗ alınamadı", "neg"], HIGH_LOSS: ["✗ yüksek kayıp", "neg"], THIN_POOL: ["? ince havuz", "mu"], ERROR: ["? ölçülemedi", "mu"]};
     const sm = r.sim_status && SIM[r.sim_status] ? SIM[r.sim_status] : ["—", "mu"];
     const smc = el("td", sm[1], sm[0]);
     if(r.sim_rt_loss !== null && r.sim_rt_loss !== undefined) smc.title = "Al-sat simülasyonunda gidiş-dönüş kayıp %" + fmt(100 * r.sim_rt_loss, 1);
@@ -284,8 +286,8 @@ function renderDash(d){
     tiles.appendChild(tile("Açık işlem", String(W.open), W.open ? fmt(W.open_cost) + " USDT şu an piyasada" : "şu an açık pozisyon yok"));
     tiles.appendChild(tile("Kapanan işlem", String(W.closed), (W.closed ? "kârlı " + W.wins + " / " + W.closed : "ilk sonuç alımdan 6 saat sonra") + (W.skipped_sim ? " · " + W.skipped_sim + " sinyal satış testinde elendi" : "")));
   } else tiles.appendChild(tile("Sanal cüzdan", "Bekliyor", "10 Aralık 00:00'da başlar"));
-  const f = S && S.holds && S.holds["360"] ? S.holds["360"].fired : null, need = S ? S.min_sample : 30;
-  tiles.appendChild(tile("Kural testi", f ? f.n + " / " + need : "—", "sonuçlanmış sinyal (karar için " + need + " gerekli)", "neu", f ? 100 * f.n / need : 0));
+  const lv = S && S.holds && S.holds["360"] ? S.holds["360"].fired_pass : null, need = S && S.decision ? S.decision.n : 60;
+  tiles.appendChild(tile("Kural testi", lv ? lv.n + " / " + need : "—", "satış testini geçen canlı sinyal (karar için " + need + " ve " + (S && S.decision ? S.decision.days : 14) + " gün gerekli)", "neu", lv ? 100 * lv.n / need : 0));
   renderCurve($("curve"), W || {});
   renderRule($("ruletest"), S);
   renderTrades($("trades"), W);
@@ -347,7 +349,7 @@ function render(d){
       const ci = g.ci ? " (olası aralık %" + pct(g.ci[0]) + " ile %" + pct(g.ci[1]) + ")" : "";
       const so = S.holds[h].fired_sold, sold = so && so.n ? " Havuzda satış görülenlerde (" + so.n + " işlem) ortalama %" + pct(so.mean) + "." : "";
       const cmp = n.n ? " Sinyal vermeyen " + n.n + " tokende ortalama %" + pct(n.mean) + "." : "";
-      return {left: left, right: g.n + " sinyal sonuçlandı · ortalama %" + pct(g.mean) + ci + " · ortanca %" + pct(g.median) + " · " + g.wins + "/" + g.n + " kârlı" + (g.enough ? "" : " · az örnek (" + g.n + "/" + S.min_sample + "), karar yok"),
+      return {left: left, right: g.n + " sinyal sonuçlandı · ortalama %" + pct(g.mean) + ci + " · ortanca %" + pct(g.median) + " · " + g.wins + "/" + g.n + " kârlı" + " · tuzaklar dahil, karar dayanağı değil",
               note: "Havuzu çekilip tamamen kaybedilen " + g.total_loss + "." + sold + cmp}; });
     sg.appendChild(rows(list, "Henüz sonuçlanan sinyal yok", true));
     (S.recent || []).forEach(r => { const line = el("div", "mu", ""); line.textContent = (r.symbol ? r.symbol + " · " : "") + r.token.slice(0, 8) + "…" + r.token.slice(-4) + " · 30 dk'da %" + pct(r.mom) + " · " + ago(Date.now() / 1000 - r.entry_t); sg.appendChild(line); });
