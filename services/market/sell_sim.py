@@ -1,0 +1,137 @@
+"""Satış testi: bir tokeni gerçekten alıp satabilir miydik? Zincir durumunu kopyalayarak (eth_simulateV1) "al, sonra hemen sat" simüle edilir.
+
+Gerçek işlem, cüzdan, imza veya anahtar YOK: sahte bir adrese geçici bakiye verilir, hiçbir şey zincire yazılmaz. Yalnızca bilgi.
+Ölçüm: alış vergisi (beklenen çıktı ile gelen miktar) ve gidiş-dönüş kayıp (komisyon, fiyat etkisi ve vergiler dahil).
+Sınırlar: kontrat simülasyonu fark edip farklı davranabilir; vergiyi sonradan değiştirebilir; beyaz listeli cüzdanlar yalnızca burada farklı görünebilir.
+"""
+from __future__ import annotations
+
+import sqlite3
+import time
+from typing import Any, Callable
+
+Rpc = Callable[[str, list[Any]], Any]
+
+ROUTER = "0x10ED43C718714eb63d5aA57B78B54704E256024E"        # PancakeSwap V2
+WBNB = "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"
+FAKE = "0x1111111111111111111111111111111111111111"           # yalnızca simülasyonda geçici bakiye verilen adres
+AMT_WEI = 20_000_000_000_000_000                              # 0,02 BNB
+FAKE_BALANCE = "0x56bc75e2d63100000"                          # 100 BNB (yalnızca simülasyonda)
+PASS_MAX_LOSS = 0.30                                          # gidiş-dönüş kayıp bunun altındaysa "geçti"
+WINDOW_SEC = 2 * 3600                                         # sinyalden sonra en geç bu kadar içinde denenir
+MAX_PER_CYCLE = 4
+MAX_TRIES = 3
+
+COLUMNS = (("sim_status", "TEXT"), ("sim_buy_tax", "REAL"), ("sim_rt_loss", "REAL"), ("sim_at", "REAL"), ("sim_tries", "INTEGER DEFAULT 0"))
+
+
+def _u(n: int) -> str:
+    return format(n, "x").rjust(64, "0")
+
+
+def _a(addr: str) -> str:
+    return addr.lower()[2:].rjust(64, "0")
+
+
+def _path(path: list[str]) -> str:
+    return _u(len(path)) + "".join(_a(p) for p in path)
+
+
+def _data_buy(path: list[str]) -> str:     # swapExactETHForTokensSupportingFeeOnTransferTokens(0, path, FAKE, deadline)
+    return "0xb6f9de95" + _u(0) + _u(0x80) + _a(FAKE) + _u(2 ** 40) + _path(path)
+
+
+def _data_get_out(amount: int, path: list[str]) -> str:    # getAmountsOut(amount, path)
+    return "0xd06ca61f" + _u(amount) + _u(0x40) + _path(path)
+
+
+def _data_balance(who: str) -> str:
+    return "0x70a08231" + _a(who)
+
+
+def _data_approve() -> str:
+    return "0x095ea7b3" + _a(ROUTER) + _u(2 ** 255)
+
+
+def _data_sell(amount: int, path: list[str]) -> str:       # swapExactTokensForTokensSupportingFeeOnTransferTokens(amount, 0, path, FAKE, deadline)
+    return "0x5c11d795" + _u(amount) + _u(0) + _u(0xA0) + _a(FAKE) + _u(2 ** 40) + _path(path)
+
+
+def _simulate(rpc: Rpc, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    request = {"blockStateCalls": [{"stateOverrides": {FAKE: {"balance": FAKE_BALANCE}}, "calls": calls}], "validation": False}
+    return rpc("eth_simulateV1", [request, "latest"])[0]["calls"]
+
+
+def _ok(call: dict[str, Any]) -> bool:
+    return call.get("status") == "0x1"
+
+
+def _word(call: dict[str, Any]) -> int | None:
+    data = (call.get("returnData") or "0x")[2:]
+    return int(data[-64:], 16) if len(data) >= 64 else None
+
+
+def check_token(rpc: Rpc, token: str, quote: str, usdt: str) -> dict[str, Any]:
+    """Alım ve satım simülasyonu. status: PASS | NO_BUY | NO_SELL | HIGH_LOSS. RPC hatasında istisna fırlatır."""
+    pre = [WBNB] if quote.lower() == WBNB.lower() else [WBNB, quote]
+    if quote.lower() not in (WBNB.lower(), usdt.lower()):
+        raise ValueError("unsupported quote")
+    buy_path, sell_path = pre + [token], [token] + list(reversed(pre))
+    first = _simulate(rpc, [
+        {"from": FAKE, "to": ROUTER, "data": _data_get_out(AMT_WEI, buy_path)},
+        {"from": FAKE, "to": token, "data": _data_balance(FAKE)},
+        {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
+        {"from": FAKE, "to": token, "data": _data_balance(FAKE)}])
+    if not _ok(first[2]):
+        return {"status": "NO_BUY", "buy_tax": None, "rt_loss": None}
+    expected, before, after = _word(first[0]), _word(first[1]) or 0, _word(first[3])
+    if not after or after <= before or not expected:
+        return {"status": "NO_BUY", "buy_tax": None, "rt_loss": None}
+    got = after - before
+    buy_tax = 1 - got / expected
+    second = _simulate(rpc, [
+        {"from": FAKE, "to": WBNB, "data": _data_balance(FAKE)},
+        {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
+        {"from": FAKE, "to": token, "data": _data_approve()},
+        {"from": FAKE, "to": ROUTER, "data": _data_sell(got, sell_path)},
+        {"from": FAKE, "to": WBNB, "data": _data_balance(FAKE)}])
+    if not _ok(second[3]):
+        return {"status": "NO_SELL", "buy_tax": buy_tax, "rt_loss": None}
+    start, end = _word(second[0]), _word(second[4])
+    if start is None or end is None:
+        raise ValueError("no balance reading")
+    loss = 1 - (end - start) / AMT_WEI
+    return {"status": "PASS" if loss < PASS_MAX_LOSS else "HIGH_LOSS", "buy_tax": buy_tax, "rt_loss": loss}
+
+
+def ensure_columns(db: sqlite3.Connection) -> None:
+    have = {r[1] for r in db.execute("PRAGMA table_info(signals)")}
+    for name, kind in COLUMNS:
+        if name not in have:
+            db.execute(f"ALTER TABLE signals ADD COLUMN {name} {kind}")
+
+
+def run_pending(db: sqlite3.Connection, rpc: Rpc, usdt: str, now: float | None = None) -> int:
+    """Sinyal vermiş ve henüz test edilmemiş tokenları dener (döngü başına en fazla MAX_PER_CYCLE). Hata fırlatmaz; yazılan sonuç sayısını döner."""
+    now = time.time() if now is None else now
+    try:
+        ensure_columns(db)
+        rows = db.execute(
+            "SELECT pair, token, quote, COALESCE(sim_tries, 0) FROM signals WHERE fired=1 AND sim_status IS NULL AND entry_t > ?"
+            " ORDER BY entry_t LIMIT ?", (now - WINDOW_SEC, MAX_PER_CYCLE)).fetchall()
+        done = 0
+        for pair, token, quote, tries in rows:
+            try:
+                res = check_token(rpc, token, quote, usdt)
+            except Exception:                                   # geçici RPC hatası: sonra yeniden denenir
+                tries += 1
+                db.execute("UPDATE signals SET sim_tries=?, sim_status=CASE WHEN ?>=? THEN 'ERROR' END, sim_at=CASE WHEN ?>=? THEN ? END"
+                           " WHERE pair=? AND rule='MOM30'", (tries, tries, MAX_TRIES, tries, MAX_TRIES, now, pair))
+                continue
+            db.execute("UPDATE signals SET sim_status=?, sim_buy_tax=?, sim_rt_loss=?, sim_at=? WHERE pair=? AND rule='MOM30'",
+                       (res["status"], res["buy_tax"], res["rt_loss"], now, pair))
+            done += 1
+        db.commit()
+        return done
+    except sqlite3.Error:
+        return 0

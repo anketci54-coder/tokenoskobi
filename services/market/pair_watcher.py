@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from services.market import signal_log
+from services.market import sell_sim, signal_log
 from services.market.dex_policy import DEPLOYMENTS
 from services.market.rpc_choice import pick_public_rpc  # noqa: F401  (re-exported for callers and tests)
 from services.market.swap_behavior import RESERVES_CALL
@@ -403,6 +403,7 @@ def run_once(store: Store, rpc: Rpc, now: float | None = None) -> dict[str, Any]
     checked.update(check_watch(store, rpc, now))
     record_bnb_price(store, rpc, now)
     signal_log.record_signals(store.db, now)    # canlı sinyal kaydı (yalnızca bilgi); hata fırlatmaz
+    sell_sim.run_pending(store.db, rpc, USDT, now)    # satış testi (zincir durumu kopyalanarak simüle edilir, gerçek işlem yok); hata fırlatmaz
     pruned = 0
     last = store.meta("last_prune")
     if last is None or now - last >= PRUNE_EVERY_SEC:
