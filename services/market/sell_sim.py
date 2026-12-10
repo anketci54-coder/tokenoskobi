@@ -6,8 +6,10 @@ Sınırlar: kontrat simülasyonu fark edip farklı davranabilir; vergiyi sonrada
 """
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 Rpc = Callable[[str, list[Any]], Any]
@@ -22,7 +24,8 @@ WINDOW_SEC = 2 * 3600                                         # sinyalden sonra 
 MAX_PER_CYCLE = 4
 MAX_TRIES = 3
 
-COLUMNS = (("sim_status", "TEXT"), ("sim_buy_tax", "REAL"), ("sim_rt_loss", "REAL"), ("sim_at", "REAL"), ("sim_tries", "INTEGER DEFAULT 0"))
+DECIMALS_CALL = "0x313ce567"
+COLUMNS = (("sim_status", "TEXT"), ("sim_buy_tax", "REAL"), ("sim_rt_loss", "REAL"), ("sim_at", "REAL"), ("sim_tries", "INTEGER DEFAULT 0"), ("sim_decimals", "INTEGER"), ("retro_status", "TEXT"))
 
 
 def _u(n: int) -> str:
@@ -57,9 +60,13 @@ def _data_sell(amount: int, path: list[str]) -> str:       # swapExactTokensForT
     return "0x5c11d795" + _u(amount) + _u(0) + _u(0xA0) + _a(FAKE) + _u(2 ** 40) + _path(path)
 
 
-def _simulate(rpc: Rpc, calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    request = {"blockStateCalls": [{"stateOverrides": {FAKE: {"balance": FAKE_BALANCE}}, "calls": calls}], "validation": False}
-    return rpc("eth_simulateV1", [request, "latest"])[0]["calls"]
+def _simulate(rpc: Rpc, block: str, blocks: list[list[dict[str, Any]]]) -> list[list[dict[str, Any]]]:
+    """Sabit bir blokta, art arda gelen bloklarla simülasyon. İlk bloğa sahte adrese geçici bakiye verilir."""
+    states = [{"stateOverrides": {FAKE: {"balance": FAKE_BALANCE}}, "calls": blocks[0]}] + [{"calls": c} for c in blocks[1:]]
+    out = rpc("eth_simulateV1", [{"blockStateCalls": states, "validation": False}, block])
+    if not isinstance(out, list) or len(out) != len(blocks):
+        raise ValueError("unexpected simulation result")
+    return [b["calls"] for b in out]
 
 
 def _ok(call: dict[str, Any]) -> bool:
@@ -72,36 +79,44 @@ def _word(call: dict[str, Any]) -> int | None:
 
 
 def check_token(rpc: Rpc, token: str, quote: str, usdt: str) -> dict[str, Any]:
-    """Alım ve satım simülasyonu. status: PASS | NO_BUY | NO_SELL | HIGH_LOSS. RPC hatasında istisna fırlatır."""
+    """Alım ve satım simülasyonu. status: PASS | NO_BUY | NO_SELL | HIGH_LOSS. RPC hatasında istisna fırlatır.
+    Hepsi tek bir sabit blok üzerinde; alım ve satım AYRI bloklarda (bazı tokenlar aynı blokta satışı reddeder ya da tersi)."""
     pre = [WBNB] if quote.lower() == WBNB.lower() else [WBNB, quote]
     if quote.lower() not in (WBNB.lower(), usdt.lower()):
         raise ValueError("unsupported quote")
     buy_path, sell_path = pre + [token], [token] + list(reversed(pre))
-    first = _simulate(rpc, [
+    block = rpc("eth_blockNumber", [])
+    first = _simulate(rpc, block, [[
         {"from": FAKE, "to": ROUTER, "data": _data_get_out(AMT_WEI, buy_path)},
         {"from": FAKE, "to": token, "data": _data_balance(FAKE)},
         {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
-        {"from": FAKE, "to": token, "data": _data_balance(FAKE)}])
-    if not _ok(first[2]):
-        return {"status": "NO_BUY", "buy_tax": None, "rt_loss": None}
+        {"from": FAKE, "to": token, "data": _data_balance(FAKE)},
+        {"from": FAKE, "to": token, "data": DECIMALS_CALL}]])[0]
+    decimals = _word(first[4]) if _ok(first[4]) else None
+    if decimals is not None and not 0 <= decimals <= 36:
+        decimals = None
+    if not _ok(first[0]) or not _ok(first[1]) or not _ok(first[2]) or not _ok(first[3]):
+        return {"status": "NO_BUY", "buy_tax": None, "rt_loss": None, "decimals": decimals}
     expected, before, after = _word(first[0]), _word(first[1]) or 0, _word(first[3])
     if not after or after <= before or not expected:
-        return {"status": "NO_BUY", "buy_tax": None, "rt_loss": None}
+        return {"status": "NO_BUY", "buy_tax": None, "rt_loss": None, "decimals": decimals}
     got = after - before
     buy_tax = 1 - got / expected
-    second = _simulate(rpc, [
-        {"from": FAKE, "to": WBNB, "data": _data_balance(FAKE)},
-        {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
-        {"from": FAKE, "to": token, "data": _data_approve()},
-        {"from": FAKE, "to": ROUTER, "data": _data_sell(got, sell_path)},
-        {"from": FAKE, "to": WBNB, "data": _data_balance(FAKE)}])
-    if not _ok(second[3]):
-        return {"status": "NO_SELL", "buy_tax": buy_tax, "rt_loss": None}
-    start, end = _word(second[0]), _word(second[4])
+    buy_block, sell_block = _simulate(rpc, block, [
+        [{"from": FAKE, "to": WBNB, "data": _data_balance(FAKE)},
+         {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
+         {"from": FAKE, "to": token, "data": _data_approve()}],
+        [{"from": FAKE, "to": ROUTER, "data": _data_sell(got, sell_path)},
+         {"from": FAKE, "to": WBNB, "data": _data_balance(FAKE)}]])
+    if not (_ok(buy_block[0]) and _ok(buy_block[1])):
+        return {"status": "NO_BUY", "buy_tax": buy_tax, "rt_loss": None, "decimals": decimals}
+    if not (_ok(buy_block[2]) and _ok(sell_block[0])):
+        return {"status": "NO_SELL", "buy_tax": buy_tax, "rt_loss": None, "decimals": decimals}
+    start, end = _word(buy_block[0]), _word(sell_block[1])
     if start is None or end is None:
         raise ValueError("no balance reading")
     loss = 1 - (end - start) / AMT_WEI
-    return {"status": "PASS" if loss < PASS_MAX_LOSS else "HIGH_LOSS", "buy_tax": buy_tax, "rt_loss": loss}
+    return {"status": "PASS" if loss < PASS_MAX_LOSS else "HIGH_LOSS", "buy_tax": buy_tax, "rt_loss": loss, "decimals": decimals}
 
 
 def ensure_columns(db: sqlite3.Connection) -> None:
@@ -117,7 +132,7 @@ def run_pending(db: sqlite3.Connection, rpc: Rpc, usdt: str, now: float | None =
     try:
         ensure_columns(db)
         rows = db.execute(
-            "SELECT pair, token, quote, COALESCE(sim_tries, 0) FROM signals WHERE fired=1 AND sim_status IS NULL AND entry_t > ?"
+            "SELECT pair, token, quote, COALESCE(sim_tries, 0) FROM signals WHERE rule='MOM30' AND fired=1 AND sim_status IS NULL AND entry_t > ?"
             " ORDER BY entry_t LIMIT ?", (now - WINDOW_SEC, MAX_PER_CYCLE)).fetchall()
         done = 0
         for pair, token, quote, tries in rows:
@@ -128,10 +143,49 @@ def run_pending(db: sqlite3.Connection, rpc: Rpc, usdt: str, now: float | None =
                 db.execute("UPDATE signals SET sim_tries=?, sim_status=CASE WHEN ?>=? THEN 'ERROR' END, sim_at=CASE WHEN ?>=? THEN ? END"
                            " WHERE pair=? AND rule='MOM30'", (tries, tries, MAX_TRIES, tries, MAX_TRIES, now, pair))
                 continue
-            db.execute("UPDATE signals SET sim_status=?, sim_buy_tax=?, sim_rt_loss=?, sim_at=? WHERE pair=? AND rule='MOM30'",
-                       (res["status"], res["buy_tax"], res["rt_loss"], now, pair))
+            db.execute("UPDATE signals SET sim_status=?, sim_buy_tax=?, sim_rt_loss=?, sim_decimals=?, sim_at=? WHERE pair=? AND rule='MOM30'",
+                       (res["status"], res["buy_tax"], res["rt_loss"], res.get("decimals"), now, pair))
             done += 1
         db.commit()
         return done
     except sqlite3.Error:
         return 0
+
+
+def run_retro(db: sqlite3.Connection, rpc: Rpc, usdt: str, limit: int = 200) -> int:
+    """Satış testi başlamadan ÖNCE verilmiş sinyaller için tek seferlik, BUGÜNKÜ durumla ölçüm (retro_status).
+    Dikkat: bugünkü durum o günkü durum olmayabilir (sonradan kilitlenen/çekilen tokenlar); bu yüzden canlı sonuçlardan ayrı tutulur."""
+    ensure_columns(db)
+    rows = db.execute("SELECT pair, token, quote FROM signals WHERE rule='MOM30' AND fired=1 AND sim_status IS NULL AND retro_status IS NULL"
+                      " ORDER BY entry_t LIMIT ?", (limit,)).fetchall()
+    done = 0
+    for pair, token, quote in rows:
+        try:
+            res = check_token(rpc, token, quote, usdt)
+        except Exception:
+            continue
+        db.execute("UPDATE signals SET retro_status=?, sim_decimals=COALESCE(sim_decimals, ?) WHERE pair=? AND rule='MOM30'", (res["status"], res.get("decimals"), pair))
+        done += 1
+    db.commit()
+    return done
+
+
+def main() -> int:
+    import sys
+    from services.market import tokenoskobi_product_slice_02_server as market
+    from services.market.pair_watcher import USDT, pick_public_rpc
+    if "--retro" not in sys.argv:
+        print("kullanım: python3 -m services.market.sell_sim --retro   (eski sinyalleri bugünkü durumla bir kez test eder)")
+        return 2
+    path = Path(os.environ.get("TOKENOSKOBI_DB", "/root/.local/state/tokenoskobi/watcher/pairs.sqlite"))
+    db = sqlite3.connect(path)
+    url = pick_public_rpc(market.CFG["rpc"], market.rpc)
+    n = run_retro(db, lambda method, params: market.rpc(url, method, params), USDT)
+    print(f"{n} eski sinyal test edildi")
+    for row in db.execute("SELECT retro_status, COUNT(*) FROM signals WHERE fired=1 AND retro_status IS NOT NULL GROUP BY 1"):
+        print(row)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -22,7 +22,7 @@ def make(items):
 
 
 def pts(mult):
-    return [(0.0, 1e6, 1e6), (1800.0, 1e6 * mult, 1e6), (6 * H + 1800, 1e6 * mult, 1e6)]
+    return [(0.0, 1e6, 1e6), (1800.0, 1e6 * mult, 1e6), (1900.0, 1e6 * mult, 1e6), (6 * H + 1800, 1e6 * mult, 1e6)]
 
 
 class SignalTests(unittest.TestCase):
@@ -92,6 +92,19 @@ class GasTests(unittest.TestCase):
         self.assertAlmostEqual(no_gas - with_gas, 2 * 0.30 / 10.0)
 
 
+class SellTestGroupTests(unittest.TestCase):
+    def test_live_pass_and_retro_pass_are_separate_groups(self):
+        db = make([(0.0, "KEPT", pts(1.2)), (0.0, "KEPT", pts(1.2)), (0.0, "KEPT", pts(1.2))])
+        sl.record_signals(db, now=1900.0)
+        for col in ("sim_status TEXT", "retro_status TEXT"):
+            db.execute("ALTER TABLE signals ADD COLUMN " + col)
+        db.execute("UPDATE signals SET sim_status='PASS' WHERE pair='p0'")                              # canlı test geçti
+        db.execute("UPDATE signals SET retro_status='PASS' WHERE pair='p1'")                            # eski sinyal, bugünkü testle geçti
+        db.execute("UPDATE signals SET retro_status='NO_SELL' WHERE pair='p2'")
+        g = sl.stats(db, now=8 * H)["holds"]["360"]
+        self.assertEqual((g["fired"]["n"], g["fired_pass"]["n"], g["fired_clean"]["n"]), (3, 1, 2))   # karar rozeti yalnızca canlı grubu sayar
+
+
 class AuditFixTests(unittest.TestCase):
     def test_sell_state_is_snapshotted_at_signal_time(self):
         db = make([(0.0, "KEPT", pts(1.2))])
@@ -113,7 +126,7 @@ class AuditFixTests(unittest.TestCase):
 
     def test_wbnb_exit_uses_bnb_price_change(self):
         from services.market.pair_watcher import WBNB
-        flat = [(0.0, 1e3, 1e6), (1800.0, 1.2e3, 1e6), (6 * H + 1800, 1.2e3, 1e6)]
+        flat = [(0.0, 1e3, 1e6), (1800.0, 1.2e3, 1e6), (1900.0, 1.2e3, 1e6), (6 * H + 1800, 1.2e3, 1e6)]
         def run(bnb_out):
             db = make([(0.0, "KEPT", flat)])
             db.execute("UPDATE pairs SET quote=?", (WBNB,))

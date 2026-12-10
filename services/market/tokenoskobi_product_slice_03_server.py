@@ -574,7 +574,7 @@ class Handler(BaseHTTPRequestHandler):
                 500,
                 {
                     "error": "PRODUCT_SLICE_03_FAILED",
-                    "detail": f"{type(exc).__name__}:{str(exc)[:180]}",
+                    "detail": f"{type(exc).__name__}:{SLICE02._safe(exc)[:180]}",
                 },
             )
 
