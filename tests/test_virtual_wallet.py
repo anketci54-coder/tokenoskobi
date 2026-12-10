@@ -93,3 +93,27 @@ class DashboardDataTests(unittest.TestCase):
         self.assertIsNotNone(closed["pnl"])
         self.assertEqual(r["curve"][0], (vw.START_T, vw.START_CASH))
         self.assertEqual(len(r["curve"]), 2)
+
+
+class LivePnlTests(unittest.TestCase):
+    def _run(self, growth):
+        db = make([(T0, 1e6, "KEPT", None, 1.0)])
+        db.execute("INSERT INTO liq_series VALUES('p0',?,?,?)", (T0 + 2 * H, 1e6 * growth, 1e6))     # güncel okuma
+        return vw.simulate(db, now=T0 + 2 * H + 60)
+
+    def test_open_position_gets_entry_price_current_price_and_estimate(self):
+        up, flat = self._run(1.5), self._run(1.0)
+        pos = up["positions"][0]
+        self.assertEqual(pos["state"], "open")
+        self.assertAlmostEqual(pos["entry_price"], 1.0)
+        self.assertAlmostEqual(pos["now_price"], 1.5)
+        self.assertGreater(pos["unrealized"], 0)
+        self.assertLess(flat["positions"][0]["unrealized"], 0)                # vergi+komisyon+gas yüzünden başa baş değil
+        self.assertGreater(up["equity_est"], up["equity"])
+
+    def test_pulled_open_position_is_total_loss_estimate(self):
+        db = make([(T0, 1e6, "PULLED", T0 + H, 0.01)])
+        r = vw.simulate(db, now=T0 + 2 * H)
+        pos = r["positions"][0]
+        self.assertTrue(pos["pulled"])
+        self.assertAlmostEqual(pos["unrealized"], -pos["size"] - vw.GAS_USDT)

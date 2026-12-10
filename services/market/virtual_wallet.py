@@ -82,7 +82,8 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
             cash -= size + GAS_USDT
             open_cost += size
             taken[i] = {"size": size, "slip_pct": 100 * size / p["pool_usdt"], "token": p["token"], "t_in": p["t_in"], "t_out": p["t_out"],
-                        "state": "open", "pnl": None}
+                        "state": "open", "pnl": None, "i": i, "entry_price": p["q"] / p["tk"] * p["price"],
+                        "now_price": None, "exit_price": None, "unrealized": None, "pulled": False}
             continue
         pos = taken.get(i)
         if pos is None or pos.get("done"):
@@ -96,6 +97,7 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
             unres_cost += pos["size"]
             continue                              # izleme ufku kapsamıyor: bilinmiyor, "belirsiz" olarak maliyetinden ayrı tutulur
         size = pos["size"]
+        out = price_out = None
         if p["status"] == "PULLED" and p["decided"] is not None and p["decided"] <= end:
             proceeds = 0.0
         else:
@@ -116,6 +118,8 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
         pos["done"] = True
         pos["state"] = "closed"
         pos["pnl"] = proceeds - size - GAS_USDT
+        if proceeds > 0 and out is not None:
+            pos["exit_price"] = out[1] / out[2] * price_out
         closed += 1
         wins += 1 if proceeds > size + GAS_USDT else 0
         log.append({"token": p["token"], "t_out": t, "size": size, "pnl": proceeds - size - GAS_USDT})
@@ -123,11 +127,32 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
         curve.append((t, equity))
         peak = max(peak, equity)
         max_dd = max(max_dd, (peak - equity) / peak)
+    unrealized_total = 0.0
+    for pos in taken.values():                    # açık pozisyonların TAHMİNİ anlık değeri (bakiyeye işlenmez, ayrı gösterilir)
+        if pos["state"] != "open":
+            continue
+        p = plans[pos["i"]]
+        size = pos["size"]
+        if p["status"] == "PULLED" and p["decided"] is not None and p["decided"] <= now:
+            pos["pulled"], pos["unrealized"] = True, -size - GAS_USDT
+        else:
+            row = db.execute("SELECT t, liq, tok FROM liq_series WHERE pair=? AND tok>0 AND liq>0 AND t<=? ORDER BY t DESC LIMIT 1",
+                             (p["pair"], now)).fetchone()
+            price_now = p["price"] if p["quote_is_usdt"] else _bnb_at(bnb, now)
+            if row is None or price_now is None or now - row[0] > 1800:
+                continue                           # güncel okuma yok: tahmin yapılmaz
+            ret = pf.trade(p["q"], p["tk"], row[1], row[2], size / p["price"])
+            if ret is None:
+                continue
+            pos["now_price"] = row[1] / row[2] * price_now
+            pos["unrealized"] = max(size * (1 + ret) * (price_now / p["price"]) - GAS_USDT, 0.0) - size - GAS_USDT
+        unrealized_total += pos["unrealized"] + GAS_USDT      # alım gazı nakitten zaten düşülmüş; tahmini farkta tekrar sayılmaz
     open_n = sum(1 for pos in taken.values() if not pos.get("done"))
     equity = cash + open_cost + unres_cost
     return {"start_cash": START_CASH, "start_t": START_T, "balance_pct": BALANCE_PCT, "pool_pct": POOL_PCT, "max_size": MAX_SIZE,
             "taken": len(taken), "closed": closed, "open": open_n, "unresolved": unresolved, "wins": wins,
             "skipped_cash": skipped_cash, "skipped_small": skipped_small, "skipped_nodata": nodata,
+            "unrealized": unrealized_total, "equity_est": cash + open_cost + unres_cost + unrealized_total,
             "cash": cash, "open_cost": open_cost, "unresolved_cost": unres_cost, "equity": equity, "equity_worst": cash + open_cost, "pnl_pct": 100 * (equity / START_CASH - 1),
             "max_drawdown_pct": 100 * max_dd, "last": log[-5:], "curve": curve[-80:],
             "positions": sorted(taken.values(), key=lambda x: -x["t_in"])[:12],
