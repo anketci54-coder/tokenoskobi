@@ -47,6 +47,15 @@ def _nearest_point(db: sqlite3.Connection, pair: str, target: float) -> tuple[fl
     return (row[0], row[1], row[2]) if row else None
 
 
+def realistic_entry(db: sqlite3.Connection, pair: str, evaluated_at: float | None, entry_t: float) -> tuple[float, float, float] | None:
+    """Sinyal ancak değerlendirildiği anda bilinir: giriş, o andan sonraki ilk havuz okumasıyla yapılır (gecikme dahil).
+    Henüz böyle bir okuma yoksa None (bilinmiyor)."""
+    at = max(entry_t, evaluated_at or entry_t)
+    row = db.execute("SELECT t, liq, tok FROM liq_series WHERE pair=? AND t>=? AND t<=? AND liq>0 AND tok>0 ORDER BY t LIMIT 1",
+                     (pair, at, at + TOLERANCE_SEC)).fetchone()
+    return (row[0], row[1], row[2]) if row else None
+
+
 def record_signals(db: sqlite3.Connection, now: float | None = None) -> int:
     """Giriş anı gelmiş ve henüz değerlendirilmemiş çiftleri değerlendirir. Hata fırlatmaz; sinyal sayısını döner."""
     now = time.time() if now is None else now
@@ -103,12 +112,13 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
     try:
         have = {r[1] for r in db.execute("PRAGMA table_info(signals)")}      # eski şemada (watcher henüz geçirmediyse) sütun olmayabilir
         sim_expr = "s.sim_status" if "sim_status" in have else "NULL"
+        retro_expr = "s.retro_status" if "retro_status" in have else "NULL"
         sell_expr = ("COALESCE(s.sell_state, CASE WHEN a.attempts <= 1 THEN a.sell_state END)" if "sell_state" in have
                      else "CASE WHEN a.attempts <= 1 THEN a.sell_state END")
         rows = db.execute(
             "SELECT s.pair, s.token, s.entry_t, s.entry_liq, s.entry_tok, s.mom, s.fired, s.quote,"
             " p.status, p.decided_at, p.watch_until,"
-            " " + sell_expr + ", " + sim_expr +
+            " " + sell_expr + ", " + sim_expr + ", s.evaluated_at, " + retro_expr +
             " FROM signals s JOIN pairs p ON p.pair = s.pair"
             " LEFT JOIN analyses a ON a.token = s.token WHERE s.rule=?",
             (RULE,)).fetchall()
@@ -123,9 +133,15 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
     for hold in HOLD_MIN:
         buckets: dict[int, list[float]] = {1: [], 0: []}
         pending = {1: 0, 0: 0}
+        clean: list[float] = []    # canlı satış testini VEYA geriye dönük testi geçenler
         passed: list[float] = []   # sinyal verenlerden satış testini geçenler
         sold: list[float] = []   # yalnızca sinyal verenlerden, havuzda gerçek satış görülmüş olanlar
-        for pair, _t, entry_t, q, tk, _m, fired, quote, status, decided, watch_until, sell_state, sim in rows:
+        for pair, _t, entry_t, q, tk, _m, fired, quote, status, decided, watch_until, sell_state, sim, evaluated_at, retro in rows:
+            ep = realistic_entry(db, pair, evaluated_at, entry_t)
+            if ep is None:
+                pending[fired] += 1             # sinyalden sonraki ilk fiyat okuması henüz yok
+                continue
+            entry_t, q, tk = ep
             end = entry_t + hold * 60
             if now < end or watch_until is None or watch_until < end:
                 pending[fired] += 1             # ufuk dolmadı veya izleme kapsamıyor: bilinmiyor
@@ -136,6 +152,8 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
                     sold.append(-1.0 - GAS_USDT / SIZE_USDT)
                 if fired and sim == "PASS":
                     passed.append(-1.0 - GAS_USDT / SIZE_USDT)
+                if fired and (sim == "PASS" or (sim is None and retro == "PASS")):
+                    clean.append(-1.0 - GAS_USDT / SIZE_USDT)
                 continue
             size, fx = SIZE_USDT, 1.0
             if quote.lower() == pf.WBNB.lower():
@@ -160,9 +178,11 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
                 sold.append(ret)
             if fired and sim == "PASS":
                 passed.append(ret)
+            if fired and (sim == "PASS" or (sim is None and retro == "PASS")):
+                clean.append(ret)
         result["holds"][str(hold)] = {"fired": _group(buckets[1], pending[1]), "not_fired": _group(buckets[0], pending[0]),
                                   "fired_sold": _group(sold, 0),
-                                  "fired_pass": _group(passed, 0)}
+                                  "fired_pass": _group(passed, 0), "fired_clean": _group(clean, 0)}
     return result
 
 

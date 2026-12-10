@@ -19,7 +19,7 @@ def make(items, bnb=()):
     for i, (t, pool, status, decided, growth) in enumerate(items):
         db.execute("INSERT INTO signals VALUES(?,?,?,?,?,?,?,?,?,?,?)", (f"p{i}", "MOM30", f"t{i}", t - 1800, t, t, pool, pool, 0.2, 1, USDT))
         db.execute("INSERT INTO pairs VALUES(?,?,?,?,?,?)", (f"p{i}", f"t{i}", USDT, status, decided, t + 30 * H))
-        db.executemany("INSERT INTO liq_series VALUES(?,?,?,?)", [(f"p{i}", t, pool, pool), (f"p{i}", t + 6 * H, pool * growth, pool)])
+        db.executemany("INSERT INTO liq_series VALUES(?,?,?,?)", [(f"p{i}", t, pool, pool), (f"p{i}", t + 30, pool, pool), (f"p{i}", t + 6 * H, pool * growth, pool)])
     db.executemany("INSERT INTO bnb_price VALUES(?,?)", bnb)
     return db
 
@@ -96,8 +96,11 @@ class DashboardDataTests(unittest.TestCase):
 
 
 class LivePnlTests(unittest.TestCase):
-    def _run(self, growth):
+    def _run(self, growth, decimals=18):
         db = make([(T0, 1e6, "KEPT", None, 1.0)])
+        for col in ("sim_status TEXT", "sim_rt_loss REAL", "sim_at REAL", "sim_decimals INTEGER"):
+            db.execute("ALTER TABLE signals ADD COLUMN " + col)
+        db.execute("UPDATE signals SET sim_decimals=?", (decimals,))
         db.execute("INSERT INTO liq_series VALUES('p0',?,?,?)", (T0 + 2 * H, 1e6 * growth, 1e6))     # güncel okuma
         return vw.simulate(db, now=T0 + 2 * H + 60)
 
@@ -110,6 +113,19 @@ class LivePnlTests(unittest.TestCase):
         self.assertGreater(pos["unrealized"], 0)
         self.assertLess(flat["positions"][0]["unrealized"], 0)                # vergi+komisyon+gas yüzünden başa baş değil
         self.assertGreater(up["equity_est"], up["equity"])
+
+    def test_price_is_scaled_by_real_decimals_and_hidden_when_unknown(self):
+        nine, unknown = self._run(1.5, decimals=9)["positions"][0], self._run(1.5, decimals=None)["positions"][0]
+        self.assertAlmostEqual(nine["entry_price"], 1e-9)                    # saklanan rezerv 18 ondalığa göre bölünmüştü
+        self.assertAlmostEqual(nine["now_price"], 1.5e-9)
+        self.assertIsNone(unknown["entry_price"])                           # ondalık bilinmiyorsa yanlış fiyat göstermek yerine boş
+
+    def test_entry_happens_after_the_signal_is_evaluated(self):
+        db = make([(T0, 1e6, "KEPT", None, 1.0)])
+        db.execute("DELETE FROM liq_series WHERE t=?", (T0 + 30,))              # değerlendirmeden sonra okuma yok: giriş yapılamaz (bilinmiyor)
+        db.execute("DELETE FROM liq_series WHERE t=?", (T0,))
+        r = vw.simulate(db, now=T0 + 10 * H)
+        self.assertEqual(r["taken"], 0)
 
     def test_pulled_open_position_is_total_loss_estimate(self):
         db = make([(T0, 1e6, "PULLED", T0 + H, 0.01)])
@@ -132,6 +148,7 @@ class SellTestFilterTests(unittest.TestCase):
     def test_filter_skips_failed_and_untested_after_first_result(self):
         db = self._db(["PASS", "NO_SELL", None])
         db.execute("UPDATE signals SET evaluated_at=?", (T0 + 100,))          # üçü de filtre başladıktan sonra
+        db.executemany("INSERT INTO liq_series VALUES(?,?,?,?)", [(f"p{i}", T0 + 105, 1e6, 1e6) for i in range(3)])
         r = vw.simulate(db, now=T0 + 10 * H)
         self.assertEqual((r["taken"], r["skipped_sim"]), (1, 2))
 

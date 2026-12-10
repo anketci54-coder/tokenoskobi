@@ -19,20 +19,24 @@ BAD = {"status": "0x0", "returnData": "0x"}
 
 
 class FakeRpc:
-    """Sıralı eth_simulateV1 cevapları verir: önce alım ölçümü, sonra al-sat ölçümü."""
+    """eth_blockNumber + sıralı eth_simulateV1: önce tek blokluk alım ölçümü, sonra iki blokluk (al+onayla / sat) ölçüm."""
     def __init__(self, first, second):
-        self.queue = [first, second]
-        self.calls = 0
+        self.queue = [[{"calls": first}], [{"calls": second[0]}, {"calls": second[1]}]]
+        self.blocks, self.shapes = [], []
 
     def __call__(self, method, params):
+        if method == "eth_blockNumber":
+            return "0x10"
         assert method == "eth_simulateV1"
-        self.calls += 1
-        return [{"calls": self.queue.pop(0)}]
+        self.blocks.append(params[1])
+        self.shapes.append(len(params[0]["blockStateCalls"]))
+        return self.queue.pop(0)
 
 
-def rpc_for(buy_got=1000, expected=1000, back=ss.AMT_WEI * 0.99, sell_ok=True, buy_ok=True, pre_wbnb=5):
-    first = [ok(expected), ok(0), ok() if buy_ok else BAD, ok(buy_got)]
-    second = [ok(pre_wbnb), ok(), ok(), ok() if sell_ok else BAD, ok(pre_wbnb + int(back))]
+def rpc_for(buy_got=1000, expected=1000, back=ss.AMT_WEI * 0.99, sell_ok=True, buy_ok=True, approve_ok=True, pre_wbnb=5, decimals=18):
+    first = [ok(expected), ok(0), ok() if buy_ok else BAD, ok(buy_got), ok(decimals)]
+    second = [[ok(pre_wbnb), ok() if buy_ok else BAD, ok() if approve_ok else BAD],
+              [ok() if sell_ok else BAD, ok(pre_wbnb + int(back))]]
     return FakeRpc(first, second)
 
 
@@ -55,6 +59,18 @@ class CheckTokenTests(unittest.TestCase):
     def test_initial_wbnb_balance_of_fake_address_is_not_counted(self):
         r = ss.check_token(rpc_for(back=ss.AMT_WEI * 0.99, pre_wbnb=ss.AMT_WEI * 5), TOKEN, ss.WBNB, USDT)
         self.assertLess(r["rt_loss"], 0.05)
+
+    def test_failed_approve_is_no_sell(self):
+        self.assertEqual(ss.check_token(rpc_for(approve_ok=False), TOKEN, ss.WBNB, USDT)["status"], "NO_SELL")
+
+    def test_everything_runs_on_one_pinned_block_and_sell_is_in_a_separate_block(self):
+        rpc = rpc_for()
+        ss.check_token(rpc, TOKEN, ss.WBNB, USDT)
+        self.assertEqual(rpc.blocks, ["0x10", "0x10"])          # iki simülasyon da aynı sabit blokta
+        self.assertEqual(rpc.shapes, [1, 2])                    # alım ile satım ayrı bloklarda
+
+    def test_decimals_are_reported(self):
+        self.assertEqual(ss.check_token(rpc_for(decimals=9), TOKEN, ss.WBNB, USDT)["decimals"], 9)
 
     def test_unsupported_quote_raises(self):
         with self.assertRaises(ValueError):
@@ -88,6 +104,12 @@ class RunPendingTests(unittest.TestCase):
     def test_old_signals_outside_window_are_not_tested(self):
         db = signals_db()
         self.assertEqual(ss.run_pending(db, rpc_for(), USDT, now=1000.0 + ss.WINDOW_SEC + 5), 0)
+
+    def test_retro_marks_old_signals_separately_from_live_results(self):
+        db = signals_db()
+        self.assertEqual(ss.run_retro(db, rpc_for(), USDT), 1)
+        self.assertEqual(db.execute("SELECT retro_status, sim_status FROM signals").fetchone(), ("PASS", None))
+        self.assertEqual(ss.run_retro(db, rpc_for(), USDT), 0)                           # bir kez
 
     def test_missing_table_never_raises(self):
         self.assertEqual(ss.run_pending(sqlite3.connect(":memory:"), rpc_for(), USDT, now=1.0), 0)

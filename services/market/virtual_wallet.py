@@ -36,7 +36,8 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
     now = time.time() if now is None else now
     try:
         have = {r[1] for r in db.execute("PRAGMA table_info(signals)")}
-        sim_cols = "s.sim_status, s.sim_rt_loss, s.evaluated_at" if "sim_status" in have else "NULL, NULL, s.evaluated_at"
+        sim_cols = ("s.sim_status, s.sim_rt_loss, s.evaluated_at, s.sim_decimals" if "sim_decimals" in have else
+                    "s.sim_status, s.sim_rt_loss, s.evaluated_at, NULL" if "sim_status" in have else "NULL, NULL, s.evaluated_at, NULL")
         rows = db.execute(
             "SELECT s.pair, s.token, s.entry_t, s.entry_liq, s.entry_tok, s.mom, s.quote, p.status, p.decided_at, p.watch_until, " + sim_cols +
             " FROM signals s JOIN pairs p ON p.pair = s.pair WHERE s.rule=? AND s.fired=1 AND s.entry_t>=? ORDER BY s.entry_t",
@@ -49,10 +50,15 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
     plans = []      # her biri: giriş zamanı, çıkış zamanı, havuz (USDT), quote türü, ...
     nodata = 0
     skipped_sim = 0
-    for pair, token, entry_t, q, tk, mom, quote, status, decided, watch_until, sim_status, sim_loss, evaluated_at in rows:
+    for pair, token, entry_t, q, tk, mom, quote, status, decided, watch_until, sim_status, sim_loss, evaluated_at, sim_dec in rows:
         if filter_from is not None and evaluated_at >= filter_from and sim_status != "PASS":
             skipped_sim += 1                      # satış testini geçemedi (veya henüz sonuçlanmadı): girilmez
             continue
+        ep = sl.realistic_entry(db, pair, evaluated_at, entry_t)       # sinyal ancak değerlendirildiğinde bilinir: giriş o andan sonraki ilk okumadan
+        if ep is None:
+            nodata += 1
+            continue
+        entry_t, q, tk = ep
         price, is_usdt = 1.0, True
         if quote.lower() == pf.WBNB.lower():
             is_usdt = False
@@ -64,7 +70,7 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
             nodata += 1
             continue
         plans.append({"pair": pair, "token": token, "t_in": entry_t, "t_out": entry_t + HOLD_MIN * 60, "q": q, "tk": tk, "price": price,
-                      "pool_usdt": q * price, "quote_is_usdt": is_usdt, "sim_status": sim_status, "sim_rt_loss": sim_loss, "mom": mom, "status": status, "decided": decided, "watch_until": watch_until})
+                      "pool_usdt": q * price, "quote_is_usdt": is_usdt, "sim_status": sim_status, "sim_rt_loss": sim_loss, "mom": mom, "px_scale": (10.0 ** (sim_dec - 18) if sim_dec is not None else None), "status": status, "decided": decided, "watch_until": watch_until})
     events = sorted([(p["t_in"], 1, i) for i, p in enumerate(plans)] + [(p["t_out"], 0, i) for i, p in enumerate(plans)])
     cash, open_cost, unres_cost = START_CASH, 0.0, 0.0
     taken: dict[int, dict[str, Any]] = {}
@@ -155,6 +161,11 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
             pos["now_price"] = row[1] / row[2] * price_now
             pos["unrealized"] = max(size * (1 + ret) * (price_now / p["price"]) - GAS_USDT, 0.0) - size - GAS_USDT
         unrealized_total += pos["unrealized"] + GAS_USDT      # alım gazı nakitten zaten düşülmüş; tahmini farkta tekrar sayılmaz
+    for pos in taken.values():                    # token fiyatı: saklanan rezerv 18 ondalığa göre bölündü; gerçek ondalık biliniyorsa düzelt, bilinmiyorsa gösterme
+        scale = plans[pos["i"]]["px_scale"]
+        for key in ("entry_price", "now_price", "exit_price"):
+            if pos[key] is not None:
+                pos[key] = pos[key] * scale if scale is not None else None
     open_n = sum(1 for pos in taken.values() if not pos.get("done"))
     equity = cash + open_cost + unres_cost
     return {"start_cash": START_CASH, "start_t": START_T, "balance_pct": BALANCE_PCT, "pool_pct": POOL_PCT, "max_size": MAX_SIZE,

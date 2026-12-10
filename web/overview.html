@@ -223,13 +223,15 @@ function renderRule(box, S){
   if(!g){ box.appendChild(el("div", "mu", "Henüz sinyal kaydı yok")); return; }
   const f = g.fired, n = g.not_fired, need = S.min_sample || 30;
   const verdict = el("span", "badge wait", "Karar için erken");
-  if(f.n >= need){
-    const good = f.ci && f.ci[0] > 0 && f.wins / f.n >= 0.5;
+  const ps = g.fired_pass, cl = g.fired_clean;
+  const live = ps ? ps.n : 0;                        // karar yalnızca CANLI satış testini geçen sinyallere dayanır
+  if(live >= need){
+    const good = ps.ci && ps.ci[0] > 0 && ps.wins / ps.n >= 0.5 && ps.median > 0;
     verdict.className = "badge " + (good ? "good" : "bad"); verdict.textContent = good ? "Olumlu görünüyor (kesin kanıt değil)" : "Olumlu değil / belirsiz";
   }
   box.appendChild(verdict);
   const p = el("div", "prog"), i = el("i"); i.style.width = Math.min(100, 100 * f.n / need) + "%"; p.appendChild(i); box.appendChild(p);
-  box.appendChild(el("div", "mu", f.n + " / " + need + " sonuçlanmış sinyal" + (f.pending ? " · " + f.pending + " tanesi bekliyor" : "")));
+  box.appendChild(el("div", "mu", "Karar için: satış testini geçen " + live + " / " + need + " sinyal (tüm sinyaller: " + f.n + ")" + (f.pending ? " · " + f.pending + " tanesi bekliyor" : "")));
   const compare = (name, grp, color) => {
     const row = el("div", "cmp"); row.appendChild(el("span", "", name));
     const b = el("div", "bar"), fill = el("i"); fill.style.width = grp.n ? Math.round(100 * grp.wins / grp.n) + "%" : "0%"; fill.style.background = color; b.appendChild(fill); row.appendChild(b);
@@ -237,7 +239,7 @@ function renderRule(box, S){
   };
   box.appendChild(el("div", "mu", "Kârlı çıkan işlem oranı (6 saat tutulunca):"));
   box.appendChild(compare("Sinyal verenler", f, "#34f0be")); box.appendChild(compare("Vermeyenler", n, "#4b6a80"));
-  const ps = g.fired_pass;
+  if(cl && cl.n) box.appendChild(el("div", "mu", "Geriye dönük temizlenmiş grup (eski sinyaller bugünkü satış testiyle, yanlılık olabilir): " + cl.wins + "/" + cl.n + " kâr, ortalama %" + sgn(100 * cl.mean) + ", ortanca %" + sgn(100 * cl.median) + "."));
   if(ps && ps.n) box.appendChild(el("div", "mu", "Satış testini geçen sinyaller: " + ps.wins + "/" + ps.n + " kâr, ortalama %" + sgn(100 * ps.mean) + ", ortanca %" + sgn(100 * ps.median) + "."));
   if(S.sim){ const t = S.sim, parts = Object.keys(t).map(k => (({PASS: "geçti", NO_SELL: "satış yok", NO_BUY: "alınamadı", HIGH_LOSS: "yüksek kayıp", ERROR: "ölçülemedi", UNTESTED: "testsiz"})[k] || k) + " " + t[k]); box.appendChild(el("div", "mu", "Satış testi sonuçları (sinyal verenler): " + parts.join(" · "))); }
   if(f.n) box.appendChild(el("small", "", "Sinyal verenlerde ortalama %" + sgn(100 * f.mean) + ", ortanca (tipik işlem) %" + sgn(100 * f.median) + ", havuzu çekilip tamamen kaybedilen " + f.total_loss + ". Vermeyenlerde ortalama %" + (n.n ? sgn(100 * n.mean) : "—") + ". Ortalamayı birkaç uç değer şişirebilir, ortancaya da bakın."));
