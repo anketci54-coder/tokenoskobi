@@ -186,7 +186,7 @@ doğrulaması değildir.
 
 - `core/`: yetki, doğrulama, kaynak ve platform sınırları.
 - `services/market/`: ürün servislerinin tek uygulaması.
-- `web/index.html`: her iki ürün servisi için ortak panel.
+- `web/overview.html`: her iki ürün servisi için panel (ana adres `/` de bunu gösterir; eski analiz sayfası kaldırıldı).
 - `services/research/`: imzalı güven kökü gerektiren sınırlı araştırma motoru.
 - `services/system/`: yetki kontrolüyle korunan sistem üreticisi.
 - `scripts/legacy/`: mevcut testlerin kullandığı tarihsel motorlar ve araçlar.

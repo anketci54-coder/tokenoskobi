@@ -1007,7 +1007,6 @@ def analyze(token: str) -> dict[str, Any]:
     }
 
 
-HTML = (Path(__file__).resolve().parents[2] / "web/index.html").read_text(encoding="utf-8")
 OVERVIEW_HTML = (Path(__file__).resolve().parents[2] / "web/overview.html").read_text(encoding="utf-8")
 WATCHER_STATE_DIR = Path(os.getenv("TOKENOSKOBI_WATCHER_STATE_DIR") or Path.home() / ".local/state/tokenoskobi/watcher")
 
@@ -1046,9 +1045,7 @@ class H(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path == "/healthz":
             return self.sendj(200, {"ok": True, "authority": "READ_ONLY_ADVISORY"})
-        if path in ("/", "/panel", "/panel/", "/panel/panel_v2", "/panel/panel_v2/"):
-            return self.sendj(200, HTML, "text/html; charset=utf-8")
-        if path in ("/overview", "/overview/"):
+        if path in ("/", "/overview", "/overview/", "/panel", "/panel/", "/panel/panel_v2", "/panel/panel_v2/"):
             return self.sendj(200, OVERVIEW_HTML, "text/html; charset=utf-8")
         if path == "/api/v1/overview":
             try:

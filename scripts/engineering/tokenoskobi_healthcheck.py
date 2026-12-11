@@ -39,7 +39,7 @@ def health_checks(root: Path) -> dict:
         "Slice03 Runtime": "services/market/tokenoskobi_product_slice_03_runtime.py",
         "Market Configuration": "config/product_slice_02_v1.json",
         "Runtime State": "PROJECT_RUNTIME.json",
-        "Panel": "web/index.html",
+        "Panel": "web/overview.html",
         "Launcher": "tokenoskobi.py",
     }
     for title, relative in required.items():

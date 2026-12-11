@@ -28,13 +28,6 @@ class ProductUsabilityTests(unittest.TestCase):
             with self.subTest(headers=headers), self.assertRaises(market.ValidationError):
                 handler.read_json()
 
-    @unittest.skipUnless(shutil.which("node"), "Node.js is required for the panel JavaScript check")
-    def test_served_panel_renders_missing_prices_and_blockers(self):
-        from services.market import tokenoskobi_product_slice_03_server as market
-        result = subprocess.run(["node", str(REPO / "engineering/tests/panel_test.js")],
-                                input=market.HTML, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
     def test_cli_check_from_another_working_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             env = {k: v for k, v in os.environ.items()
