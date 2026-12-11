@@ -129,6 +129,12 @@ class SellTestVersionTests(unittest.TestCase):
         self.assertEqual(out["sim"].get("PASS"), 1)
         self.assertNotIn("OLD_VERSION", out["sim"])
 
+    def test_live_pass_signals_waiting_for_their_horizon_are_counted_as_pending(self):
+        db = self._db()
+        db.execute("UPDATE signals SET sim_status='PASS', sim_version=?", (sl.SIM_VERSION,))
+        g = sl.stats(db, now=2 * H)["holds"]["360"]["fired_pass"]                 # 6 saat dolmadı
+        self.assertEqual((g["n"], g["pending"]), (0, 2))
+
     def test_decision_fields(self):
         db = self._db()
         db.execute("UPDATE signals SET sim_status='PASS', sim_version=" + str(sl.SIM_VERSION) + "")

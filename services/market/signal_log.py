@@ -152,25 +152,30 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
         buckets: dict[int, list[float]] = {1: [], 0: []}
         pending = {1: 0, 0: 0}
         missing = {1: 0, 0: 0}
+        pend_pass = {1: 0, 0: 0}      # canlı satış testini geçmiş ama 6/12 saati dolmamış sinyaller (karar grubunun bekleyenleri)
         passed_t: list[float] = []
         passed_nf: list[float] = []   # kontrol: sinyal VERMEYEN, aynı canlı satış testinden geçenler
         clean: list[float] = []    # canlı satış testini VEYA geriye dönük testi geçenler
         passed: list[float] = []   # sinyal verenlerden satış testini geçenler
         sold: list[float] = []   # yalnızca sinyal verenlerden, havuzda gerçek satış görülmüş olanlar
         for pair, _t, entry_t, q, tk, _m, fired, quote, status, decided, watch_until, sell_state, sim, evaluated_at, retro, sim_ver, retro_ver in rows:
+            live_pass = sim == "PASS" and (sim_ver or 0) >= SIM_VERSION
             ep = realistic_entry(db, pair, evaluated_at, entry_t)
             if ep is None:
+                if live_pass and now <= max(entry_t, evaluated_at or entry_t) + TOLERANCE_SEC:
+                    pend_pass[fired] += 1
                 if now > max(entry_t, evaluated_at or entry_t) + TOLERANCE_SEC:
                     missing[fired] += 1         # okuma gelmedi ve süre doldu: kalıcı eksik veri (bekleyen değil)
                 else:
                     pending[fired] += 1         # sinyalden sonraki ilk fiyat okuması henüz yok
                 continue
             entry_t, q, tk = ep
-            live_pass = sim == "PASS" and (sim_ver or 0) >= SIM_VERSION
             retro_pass = sim is None and retro == "PASS" and (retro_ver or 0) >= SIM_VERSION
             end = entry_t + hold * 60
             if now < end or watch_until is None or watch_until < end:
                 pending[fired] += 1             # ufuk dolmadı veya izleme kapsamıyor: bilinmiyor
+                if live_pass:
+                    pend_pass[fired] += 1       # canlı testten geçmiş, sonucu henüz bilinmeyen
                 continue
             if status == "PULLED" and decided is not None and decided <= end:
                 buckets[fired].append(-1.0 - GAS_USDT / SIZE_USDT)   # en kötü durum: çekildi = tamamen kayıp, alım gazı da gitti
@@ -212,9 +217,9 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
                 passed_nf.append(ret)
             if fired and (live_pass or retro_pass):
                 clean.append(ret)
-        gp = _group(passed, 0)
+        gp = _group(passed, pend_pass[1])
         gp["days"] = (max(passed_t) - min(passed_t)) / 86400 if passed_t else 0.0
-        gc = _group(passed_nf, 0)
+        gc = _group(passed_nf, pend_pass[0])
         gp["control"] = gc                                                         # aynı testten geçen sinyal vermeyenler
         gp["vs_control"] = _diff_ci(passed, passed_nf) if len(passed) >= 5 and len(passed_nf) >= 5 else None
         result["holds"][str(hold)] = {"fired": _group(buckets[1], pending[1]), "not_fired": _group(buckets[0], pending[0]),
@@ -247,7 +252,7 @@ def report(db: sqlite3.Connection, now: float | None = None) -> str:
                 lines.append(f"  {int(hold)//60} sa, {label}: ölçülebilen yok (bekleyen {g['pending']})")
                 continue
             ci = g.get("ci")
-            note = "" if g["enough"] else f"  (örnek az: {MIN_SAMPLE} olmadan karar yok)"
+            note = "" if g["enough"] else f"  (örnek az: karar için {DECISION_N} canlı sonuç ve {DECISION_DAYS} gün gerekir)"
             lines.append(f"  {int(hold)//60} sa, {label}: {g['n']} işlem, ortalama %{g['mean']*100:+.0f}"
                          + (f" (aralık %{ci[0]*100:+.0f}..%{ci[1]*100:+.0f})" if ci else "")
                          + f", ortanca %{g['median']*100:+.0f}, kârlı {g['wins']}/{g['n']}, tam kayıp {g['total_loss']}{note}")

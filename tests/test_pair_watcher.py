@@ -250,6 +250,13 @@ class WatchTests(Base):
         self.assertEqual(self.row()["status"], "KEPT")
         self.assertEqual([tuple(p) for p in pts], [(10.0, 100.0)])
 
+    def test_first_token_reserve_memory_is_cleared_after_every_check(self):
+        target, quote, _ = pw.classify_new_pair(WBNB, TOK)
+        self.store.add({"now": 0.0, "items": [{"pair": PAIR, "target": target, "quote": quote, "token0": WBNB, "token1": TOK,
+                                               "block": 1, "status": "NEW", "reason": None, "detail": None, "due_at": 0.0}]}, 1)
+        pw.check_due(self.store, FakeRpc(res=reserves(10 * 10**18, 100 * 10**18)), 10.0)
+        self.assertNotIn(PAIR, pw._FIRST_TOK)
+
     def test_real_liquidity_removal_is_still_a_pull(self):
         self.keep(10)
         now = 1000.0 + pw.WATCH_INTERVAL_SEC + 1

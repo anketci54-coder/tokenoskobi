@@ -316,6 +316,7 @@ def check_due(store: Store, rpc: Rpc, now: float, limit: int = CHECKS_PER_LOOP) 
         try:
             outcome, reason, detail, controls, liquidity = check_pair(row, rpc)
         except Exception as exc:
+            _FIRST_TOK.pop(row["pair"], None)
             errors = row["errors"] + 1
             counts["ERRORS"] += 1
             if errors >= MAX_ERRORS:
@@ -326,6 +327,7 @@ def check_due(store: Store, rpc: Rpc, now: float, limit: int = CHECKS_PER_LOOP) 
                 store.reschedule(row["pair"], now + ERROR_RETRY_SEC,
                                  attempts=row["attempts"], errors=errors)
             continue
+        first_tok = _FIRST_TOK.pop(row["pair"], None)         # her sonuçta temizle: elenen çiftler bellekte birikmesin
         if outcome == "WAIT":
             attempts = row["attempts"] + 1
             if attempts >= MAX_LIQUIDITY_ATTEMPTS:
@@ -339,7 +341,6 @@ def check_due(store: Store, rpc: Rpc, now: float, limit: int = CHECKS_PER_LOOP) 
             counts["DROPPED"] += 1
         else:
             store.decide(row["pair"], "KEPT", reason, detail, now, controls, liquidity)
-            first_tok = _FIRST_TOK.get(row["pair"])
             if first_tok is not None and liquidity:
                 store.record_point(row["pair"], now, liquidity, first_tok)           # ilk (liq, tok) noktası: k zirvesi ilk 5 dakikadan başlasın
             counts["KEPT"] += 1
