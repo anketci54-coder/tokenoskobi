@@ -137,12 +137,12 @@ class LivePnlTests(unittest.TestCase):
 
 class SellTestFilterTests(unittest.TestCase):
     def setUp(self):
-        self._old = (vw.FILTER_START_T, vw.STRICT_FROM_T)
+        self._old = (vw.FILTER_START_T, vw.MIN_VERSION_SCHEDULE)
         vw.FILTER_START_T = T0 + 5                      # sabit filtre başlangıcı (üretimde sabit bir sayı; test için yakın)
-        vw.STRICT_FROM_T = T0 + 1000
+        vw.MIN_VERSION_SCHEDULE = ((T0 + 1000, 4),)
 
     def tearDown(self):
-        vw.FILTER_START_T, vw.STRICT_FROM_T = self._old
+        vw.FILTER_START_T, vw.MIN_VERSION_SCHEDULE = self._old
 
     def _db(self, statuses):
         db = make([(T0 + i * 10, 1e6, "KEPT", None, 1.0) for i in range(len(statuses))])
@@ -171,11 +171,24 @@ class SellTestFilterTests(unittest.TestCase):
         db.execute("ALTER TABLE signals ADD COLUMN sim_version INTEGER")
         db.execute("UPDATE signals SET sim_version=NULL WHERE pair='p0'")                              # eski sürüm, kesim öncesi: kalır
         db.execute("UPDATE signals SET sim_version=NULL, evaluated_at=? WHERE pair='p1'", (T0 + 1500,))     # eski sürüm, kesim sonrası: girilmez
-        db.execute("UPDATE signals SET sim_version=?, evaluated_at=? WHERE pair='p2'", (vw.sl.SIM_VERSION, T0 + 1500))   # güncel sürüm: girilir
+        db.execute("UPDATE signals SET sim_version=?, evaluated_at=? WHERE pair='p2'", (4, T0 + 1500))   # gereken sürüm: girilir
         db.execute("UPDATE signals SET evaluated_at=? WHERE pair='p0'", (T0 + 100,))
         db.executemany("INSERT INTO liq_series VALUES(?,?,?,?)", [("p0", T0 + 105, 1e6, 1e6), ("p1", T0 + 1505, 1e6, 1e6), ("p2", T0 + 1505, 1e6, 1e6)])
         r = vw.simulate(db, now=T0 + 20 * H)
         self.assertEqual((r["taken"], r["skipped_sim"]), (2, 1))
+
+    def test_future_sim_version_bump_does_not_rewrite_history(self):
+        db = self._db(["PASS"])
+        db.execute("ALTER TABLE signals ADD COLUMN sim_version INTEGER")
+        db.execute("UPDATE signals SET sim_version=4, evaluated_at=?", (T0 + 1500,))
+        db.execute("INSERT INTO liq_series VALUES('p0',?,?,?)", (T0 + 1505, 1e6, 1e6))
+        old = vw.sl.SIM_VERSION
+        try:
+            vw.sl.SIM_VERSION = 5                              # ileride ölçüm sürümü artsa bile kesim tarihine bağlı kural değişmez
+            r = vw.simulate(db, now=T0 + 20 * H)
+        finally:
+            vw.sl.SIM_VERSION = old
+        self.assertEqual((r["taken"], r["skipped_sim"]), (1, 0))
 
     def test_filter_start_is_a_constant_not_the_first_test_time(self):
         db = self._db(["PASS", None])

@@ -233,6 +233,23 @@ class WatchTests(Base):
         self.assertEqual(self.row()["status"], "KEPT")
         self.assertIsNotNone(self.row()["watch_due"])                                                     # izleme sürüyor
 
+    def test_swap_drain_rug_with_constant_k_is_pulled(self):
+        self.keep(10)
+        now = 1000.0 + pw.WATCH_INTERVAL_SEC + 1
+        pw.check_watch(self.store, FakeRpc(res=reserves(10 * 10**18, 100 * 10**18)), now)             # k = 1000
+        now += pw.WATCH_INTERVAL_SEC + 1
+        pw.check_watch(self.store, FakeRpc(res=reserves(10**15, 10**21 * 10**3)), now)                 # quote ~0,001, token şişti, k aynı: havuz ölü
+        self.assertEqual(self.row()["status"], "PULLED")
+
+    def test_first_point_is_recorded_when_a_pair_is_kept(self):
+        target, quote, _ = pw.classify_new_pair(WBNB, TOK)
+        self.store.add({"now": 0.0, "items": [{"pair": PAIR, "target": target, "quote": quote, "token0": WBNB, "token1": TOK,
+                                               "block": 1, "status": "NEW", "reason": None, "detail": None, "due_at": 0.0}]}, 1)
+        pw.check_due(self.store, FakeRpc(res=reserves(10 * 10**18, 100 * 10**18)), 10.0)
+        pts = self.store.db.execute("SELECT liq, tok FROM liq_series").fetchall()
+        self.assertEqual(self.row()["status"], "KEPT")
+        self.assertEqual([tuple(p) for p in pts], [(10.0, 100.0)])
+
     def test_real_liquidity_removal_is_still_a_pull(self):
         self.keep(10)
         now = 1000.0 + pw.WATCH_INTERVAL_SEC + 1

@@ -46,6 +46,7 @@ SERIES_RETAIN_DAYS = 30  # liquidity time series kept for backtests, then delete
 PRUNE_EVERY_SEC = 3600.0
 WATCH_INTERVAL_SEC = 300.0
 WATCH_HOURS = 24
+DEAD_FRACTION = 0.05  # quote reserve below 5% of peak = pool is dead, whatever k says (swap-drain rug pulls keep k constant)
 PULL_FRACTION = 0.5  # liquidity below half of its peak = pulled
 WATCHES_PER_LOOP = 100
 HORIZONS_MIN = (10, 30, 60, 180)
@@ -268,6 +269,9 @@ def _reserves(raw: Any) -> tuple[int, int] | None:
     return int(raw[2:66], 16), int(raw[66:130], 16)
 
 
+_FIRST_TOK: dict[str, float] = {}
+
+
 def check_pair(row: sqlite3.Row, rpc: Rpc) -> tuple[str, str, str, dict[str, Any] | None, float | None]:
     """(outcome, reason, detail, controls, liquidity). outcome: DROP | KEEP | WAIT. May raise."""
     target, pair, quote = row["target"], row["pair"], row["quote"]
@@ -281,6 +285,7 @@ def check_pair(row: sqlite3.Row, rpc: Rpc) -> tuple[str, str, str, dict[str, Any
         raise RuntimeError("RESERVES_UNREADABLE")
     quote_reserve = reserves[0] if row["token0"] == quote else reserves[1]
     liquidity = quote_reserve / 1e18
+    _FIRST_TOK[pair] = (reserves[1] if row["token0"] == quote else reserves[0]) / 1e18     # ilk okuma noktası (k zirvesi için) check_due'da kaydedilir
     symbol = QUOTES[quote]
     if liquidity <= 0:
         return "WAIT", "NO_LIQUIDITY_YET", f"0 {symbol}", None, None
@@ -307,6 +312,7 @@ def check_pair(row: sqlite3.Row, rpc: Rpc) -> tuple[str, str, str, dict[str, Any
 def check_due(store: Store, rpc: Rpc, now: float, limit: int = CHECKS_PER_LOOP) -> dict[str, int]:
     counts = {"KEPT": 0, "DROPPED": 0, "WAITING": 0, "ERRORS": 0}
     for row in store.due(now, limit):
+        _FIRST_TOK.pop(row["pair"], None)
         try:
             outcome, reason, detail, controls, liquidity = check_pair(row, rpc)
         except Exception as exc:
@@ -333,6 +339,9 @@ def check_due(store: Store, rpc: Rpc, now: float, limit: int = CHECKS_PER_LOOP) 
             counts["DROPPED"] += 1
         else:
             store.decide(row["pair"], "KEPT", reason, detail, now, controls, liquidity)
+            first_tok = _FIRST_TOK.get(row["pair"])
+            if first_tok is not None and liquidity:
+                store.record_point(row["pair"], now, liquidity, first_tok)           # ilk (liq, tok) noktası: k zirvesi ilk 5 dakikadan başlasın
             counts["KEPT"] += 1
     return counts
 
@@ -366,7 +375,7 @@ def check_watch(store: Store, rpc: Rpc, now: float, limit: int = WATCHES_PER_LOO
         store.record_point(row["pair"], now, liq, token_reserve / 1e18)
         peak = max(row["peak"] or 0.0, liq)
         symbol = QUOTES[row["quote"]]
-        if peak > 0 and liq < peak * PULL_FRACTION and _liquidity_removed(store, row["pair"], now, liq * token_reserve / 1e18):
+        if peak > 0 and (liq < peak * DEAD_FRACTION or (liq < peak * PULL_FRACTION and _liquidity_removed(store, row["pair"], now, liq * token_reserve / 1e18))):
             store.mark_pulled(row["pair"], f"{peak:.4f} -> {liq:.4f} {symbol}", now, peak, liq)
             counts["PULLED"] += 1
             continue

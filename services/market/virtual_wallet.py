@@ -19,6 +19,7 @@ from services.market import signal_log as sl
 START_T = 1796853600.0          # 2026-12-09 22:00 UTC = 2026-12-10 00:00 (UTC+2)
 FILTER_START_T = 1796891302.0   # satış testi filtresinin başladığı an (ilk test kaydı; sabit, sonradan kayamaz)
 STRICT_FROM_T = 1797026400.0    # 2026-12-12 00:00 (UTC+2) ve sonrası: yalnızca güncel sürüm (SIM_VERSION) testinden PASS alan sinyaller. Öncesi eski kuralla kalır (geçmiş yeniden yazılmaz)
+MIN_VERSION_SCHEDULE = ((STRICT_FROM_T, 4),)    # (başlangıç anı, o andan sonra gereken en düşük test sürümü). Yeni sürüm = yeni satır; eski satırlar değişmez, geçmiş yeniden yazılmaz
 START_CASH = 1000.0
 BALANCE_PCT = 0.05
 POOL_PCT = 0.005
@@ -53,7 +54,8 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
     nodata = 0
     skipped_sim = 0
     for pair, token, entry_t, q, tk, mom, quote, status, decided, watch_until, sim_status, sim_loss, evaluated_at, sim_dec, sim_ver in rows:
-        stale = evaluated_at >= STRICT_FROM_T and (sim_ver or 0) < sl.SIM_VERSION      # eski sürüm testine güvenilmez
+        need = max([v for t, v in MIN_VERSION_SCHEDULE if evaluated_at >= t], default=0)
+        stale = (sim_ver or 0) < need                                                   # eski sürüm testine güvenilmez (kesimden sonra)
         if filter_from is not None and evaluated_at >= filter_from and (sim_status != "PASS" or stale):
             skipped_sim += 1                      # satış testini geçemedi (veya henüz sonuçlanmadı): girilmez
             continue

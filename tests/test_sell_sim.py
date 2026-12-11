@@ -173,6 +173,14 @@ class RunPendingTests(unittest.TestCase):
         finally:
             ss.MAX_PER_CYCLE = old
 
+    def test_error_status_records_version_so_it_is_not_counted_as_old(self):
+        db = signals_db()
+        def boom(method, params):
+            raise OSError("rpc down")
+        for _ in range(ss.MAX_TRIES):
+            ss.run_pending(db, boom, USDT, 5000.0)
+        self.assertEqual(db.execute("SELECT sim_status, sim_version FROM signals").fetchone(), ("ERROR", ss.SIM_VERSION))
+
     def test_live_result_records_version(self):
         db = signals_db()
         ss.run_pending(db, rpc_for(), USDT, now=1100.0)
