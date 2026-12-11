@@ -511,7 +511,6 @@ def packet_response(packet_id: str) -> dict[str, Any]:
     }
 
 
-HTML = (Path(__file__).resolve().parents[2] / "web/index.html").read_text(encoding="utf-8")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -598,8 +597,6 @@ class Handler(BaseHTTPRequestHandler):
                         "authority": "ADVISORY_AND_HUMAN_RECORD_ONLY",
                     },
                 )
-            if path in ("/", "/panel", "/panel/", "/panel/panel_v2", "/panel/panel_v2/"):
-                return self.send_json(200, HTML, "text/html; charset=utf-8")
             if path == "/api/v1/history":
                 query = urllib.parse.parse_qs(split.query)
                 raw_limit = (query.get("limit") or ["20"])[0]
@@ -608,7 +605,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     raise ValidationError("INVALID_HISTORY_LIMIT") from exc
                 return self.send_json(200, history_records(limit))
-            if path in ("/overview", "/overview/"):
+            if path in ("/", "/overview", "/overview/", "/panel", "/panel/", "/panel/panel_v2", "/panel/panel_v2/"):
                 return self.send_json(200, SLICE02.OVERVIEW_HTML, "text/html; charset=utf-8")
             if path == "/api/v1/overview":
                 return self.send_json(
