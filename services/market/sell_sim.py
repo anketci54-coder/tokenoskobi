@@ -151,8 +151,9 @@ def run_pending(db: sqlite3.Connection, rpc: Rpc, usdt: str, now: float | None =
                 res = check_token(rpc, token, quote, usdt)
             except Exception:                                   # geçici RPC hatası: sonra yeniden denenir
                 tries += 1
-                db.execute("UPDATE signals SET sim_tries=?, sim_status=CASE WHEN ?>=? THEN 'ERROR' END, sim_at=CASE WHEN ?>=? THEN ? END"
-                           " WHERE pair=? AND rule='MOM30'", (tries, tries, MAX_TRIES, tries, MAX_TRIES, now, pair))
+                db.execute("UPDATE signals SET sim_tries=?, sim_status=CASE WHEN ?>=? THEN 'ERROR' END, sim_at=CASE WHEN ?>=? THEN ? END,"
+                           " sim_version=CASE WHEN ?>=? THEN ? END WHERE pair=? AND rule='MOM30'",
+                           (tries, tries, MAX_TRIES, tries, MAX_TRIES, now, tries, MAX_TRIES, SIM_VERSION, pair))
                 continue
             db.execute("UPDATE signals SET sim_status=?, sim_buy_tax=?, sim_rt_loss=?, sim_decimals=?, sim_version=?, sim_at=? WHERE pair=? AND rule='MOM30'",
                        (res["status"], res["buy_tax"], res["rt_loss"], res.get("decimals"), SIM_VERSION, now, pair))
