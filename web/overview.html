@@ -401,6 +401,8 @@ async function load(){
     const m = $("msg"); m.hidden = false; m.textContent = "Veri alınamadı (" + e.message + "). Panel servisi çalışıyor mu?";
   }
 }
+const BOOT = /*__BOOT__*/null;     // sunucu sayfayı gönderirken ilk veriyi buraya gömer: ilk çizimde boş kutu görünmesin
+if(BOOT){ try{ render(BOOT); }catch(e){} }
 load(); setInterval(load, 60000);
 </script>
 </body>
