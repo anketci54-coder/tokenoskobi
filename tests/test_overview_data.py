@@ -36,20 +36,31 @@ class OverviewTests(unittest.TestCase):
             (token, at, "OK", decision, 40, json.dumps(list(warnings))))
         self.store.db.commit()
 
-    def test_snapshot_without_explicit_time_is_cached_for_a_short_while(self):
+    def test_snapshot_without_explicit_time_is_cached_and_served_stale_while_refreshing(self):
+        import time as _t
         calls = []
-        orig = ov._snapshot
+        orig, old_keep = ov._snapshot, ov.KEEP_WARM_SEC
         ov._snapshot = lambda *a, **k: (calls.append(1), {"available": False, "generated_at": 1.0})[1]
+        ov.KEEP_WARM_SEC = 3600.0                                # test: arka plan döngüsü tetiklenmesin
         try:
-            ov._CACHE.clear()
+            ov._CACHE.clear(); ov._USED.clear()
             ov.snapshot(self.dir / "onbellek")
             ov.snapshot(self.dir / "onbellek")
             self.assertEqual(len(calls), 1)                      # ikinci istek önbellekten
             ov.snapshot(self.dir / "onbellek", now=NOW)           # zaman verilirse (testler) önbellek kullanılmaz
             self.assertEqual(len(calls), 2)
+            key = (str(self.dir / "onbellek"), "None", "None")
+            ov._CACHE[key] = (_t.time() - ov.CACHE_TTL_SEC - 1, {"available": False, "generated_at": 2.0})   # biraz eski
+            out = ov.snapshot(self.dir / "onbellek")
+            self.assertEqual(out["generated_at"], 2.0)           # eski veri hemen döndü, beklenmedi
+            for _ in range(50):
+                if len(calls) >= 3:
+                    break
+                _t.sleep(0.02)
+            self.assertEqual(len(calls), 3)                      # yenileme arka planda yapıldı
         finally:
-            ov._snapshot = orig
-            ov._CACHE.clear()
+            ov._snapshot, ov.KEEP_WARM_SEC = orig, old_keep
+            ov._CACHE.clear(); ov._USED.clear()
 
     def test_missing_state_dir_is_unavailable_not_an_error(self):
         out = ov.snapshot(self.dir / "yok", now=NOW)
