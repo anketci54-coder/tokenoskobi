@@ -29,12 +29,13 @@ class FakeRpc:
             return "0x10"
         assert method == "eth_simulateV1"
         self.blocks.append(params[1])
+        self.first_calls = getattr(self, "first_calls", None) or params[0]["blockStateCalls"][0]["calls"]
         self.shapes.append(len(params[0]["blockStateCalls"]))
         return self.queue.pop(0)
 
 
 def rpc_for(buy_got=1000, expected=1000, back=ss.AMT_WEI * 0.99, sell_ok=True, buy_ok=True, approve_ok=True, pre_wbnb=5, decimals=18, small=100, approve_ret=1, balance_ok=True):
-    first = [ok(expected), ok(0), ok() if buy_ok else BAD, ok(buy_got), ok(decimals), ok(small)]
+    first = [ok(expected), ok(small), ok(0), ok() if buy_ok else BAD, ok(buy_got), ok(decimals)]
     second = [[ok(pre_wbnb), ok() if buy_ok else BAD, ok(approve_ret) if approve_ok else BAD],
               [ok() if sell_ok else BAD, ok(pre_wbnb + int(back)) if balance_ok else BAD]]
     return FakeRpc(first, second)
@@ -68,6 +69,20 @@ class CheckTokenTests(unittest.TestCase):
         ss.check_token(rpc, TOKEN, ss.WBNB, USDT)
         self.assertEqual(rpc.blocks, ["0x10", "0x10"])          # iki simülasyon da aynı sabit blokta
         self.assertEqual(rpc.shapes, [1, 2])                    # alım ile satım ayrı bloklarda
+
+    def test_price_impact_probe_is_read_before_the_buy_changes_the_pool(self):
+        rpc = rpc_for()
+        ss.check_token(rpc, TOKEN, ss.WBNB, USDT)
+        selectors = [c["data"][:10] for c in rpc.first_calls]
+        probe = [i for i, sel in enumerate(selectors) if sel == "0xd06ca61f"]
+        buy = selectors.index("0xb6f9de95")
+        self.assertEqual(len(probe), 2)                         # tam miktar ve küçük miktar
+        self.assertTrue(all(i < buy for i in probe))            # ikisi de alımdan ÖNCE
+
+    def test_failed_probe_is_thin_not_no_buy(self):
+        rpc = rpc_for()
+        rpc.queue[0][0]["calls"][1] = BAD
+        self.assertEqual(ss.check_token(rpc, TOKEN, ss.WBNB, USDT)["status"], "THIN_POOL")
 
     def test_thin_pool_never_passes(self):
         r = ss.check_token(rpc_for(small=200), TOKEN, ss.WBNB, USDT)                # 0,02 BNB'lik alım fiyatı %50 oynatıyor

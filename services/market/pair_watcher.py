@@ -337,6 +337,16 @@ def check_due(store: Store, rpc: Rpc, now: float, limit: int = CHECKS_PER_LOOP) 
     return counts
 
 
+def _liquidity_removed(store: Store, pair: str, now: float, k_now: float) -> bool:
+    """Gerçek likidite çekilmesi mi, yoksa normal satış baskısı mı? Sabit çarpım k = quote x token: satışta quote azalır
+    ama token artar (k aynı kalır); LP çekilince k çöker. Önceki okuma yoksa eski davranış (çekildi say)."""
+    prev = store.db.execute("SELECT MAX(liq * tok), COUNT(*) FROM liq_series WHERE pair=? AND t<? AND tok IS NOT NULL", (pair, now)).fetchone()
+    k_peak, n = prev[0], prev[1]
+    if not n or not k_peak or k_peak <= 0:
+        return True
+    return k_now < k_peak * PULL_FRACTION
+
+
 def check_watch(store: Store, rpc: Rpc, now: float, limit: int = WATCHES_PER_LOOP) -> dict[str, int]:
     """Re-read liquidity of KEPT pairs; a drop below half of the peak marks the pair PULLED."""
     counts = {"WATCHED": 0, "PULLED": 0, "WATCH_ERRORS": 0}
@@ -356,7 +366,7 @@ def check_watch(store: Store, rpc: Rpc, now: float, limit: int = WATCHES_PER_LOO
         store.record_point(row["pair"], now, liq, token_reserve / 1e18)
         peak = max(row["peak"] or 0.0, liq)
         symbol = QUOTES[row["quote"]]
-        if peak > 0 and liq < peak * PULL_FRACTION:
+        if peak > 0 and liq < peak * PULL_FRACTION and _liquidity_removed(store, row["pair"], now, liq * token_reserve / 1e18):
             store.mark_pulled(row["pair"], f"{peak:.4f} -> {liq:.4f} {symbol}", now, peak, liq)
             counts["PULLED"] += 1
             continue

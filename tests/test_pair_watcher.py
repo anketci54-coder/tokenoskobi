@@ -224,6 +224,23 @@ class WatchTests(Base):
         pw.check_watch(self.store, FakeRpc(res=reserves(14 * 10**18, 1)), now)
         self.assertEqual(self.row()["status"], "PULLED")
 
+    def test_sell_pressure_with_constant_product_is_not_a_pull(self):
+        self.keep(10)
+        now = 1000.0 + pw.WATCH_INTERVAL_SEC + 1
+        pw.check_watch(self.store, FakeRpc(res=reserves(10 * 10**18, 100 * 10**18)), now)             # k = 1000
+        now += pw.WATCH_INTERVAL_SEC + 1
+        pw.check_watch(self.store, FakeRpc(res=reserves(4 * 10**18, 250 * 10**18)), now)              # quote 10 -> 4, token 100 -> 250: k aynı
+        self.assertEqual(self.row()["status"], "KEPT")
+        self.assertIsNotNone(self.row()["watch_due"])                                                     # izleme sürüyor
+
+    def test_real_liquidity_removal_is_still_a_pull(self):
+        self.keep(10)
+        now = 1000.0 + pw.WATCH_INTERVAL_SEC + 1
+        pw.check_watch(self.store, FakeRpc(res=reserves(10 * 10**18, 100 * 10**18)), now)
+        now += pw.WATCH_INTERVAL_SEC + 1
+        pw.check_watch(self.store, FakeRpc(res=reserves(4 * 10**18, 40 * 10**18)), now)               # k çöktü (1000 -> 160)
+        self.assertEqual(self.row()["status"], "PULLED")
+
     def test_unreadable_reserves_neither_pull_nor_clear(self):
         self.keep()
         now = 1000.0 + pw.WATCH_INTERVAL_SEC + 1
