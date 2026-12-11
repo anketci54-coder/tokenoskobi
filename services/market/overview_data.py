@@ -179,9 +179,25 @@ def _factors(db: sqlite3.Connection, now: float) -> dict[str, Any] | None:
     return factor_report.table(db, now)
 
 
+_CACHE: dict[Any, tuple[float, dict[str, Any]]] = {}
+CACHE_TTL_SEC = 30.0          # panel her istekte 157 bin satırı yeniden taramasın (tek istek ~5 sn CPU); zaman verilmeden çağrılırsa 30 sn önbellek
+
+
 def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None = None,
              packets_dir: Path | None = None) -> dict[str, Any]:
-    now = time.time() if now is None else now
+    if now is None:
+        key = (str(state_dir), str(news_path), str(packets_dir))
+        hit = _CACHE.get(key)
+        t = time.time()
+        if hit and t - hit[0] < CACHE_TTL_SEC:
+            return hit[1]
+        out = _snapshot(state_dir, news_path, t, packets_dir)
+        _CACHE[key] = (t, out)
+        return out
+    return _snapshot(state_dir, news_path, now, packets_dir)
+
+
+def _snapshot(state_dir: Path, news_path: Path | None, now: float, packets_dir: Path | None) -> dict[str, Any]:
     db = _open(state_dir / "pairs.sqlite")
     if db is None:
         return {"available": False, "generated_at": now}

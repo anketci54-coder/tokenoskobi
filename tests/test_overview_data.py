@@ -36,6 +36,21 @@ class OverviewTests(unittest.TestCase):
             (token, at, "OK", decision, 40, json.dumps(list(warnings))))
         self.store.db.commit()
 
+    def test_snapshot_without_explicit_time_is_cached_for_a_short_while(self):
+        calls = []
+        orig = ov._snapshot
+        ov._snapshot = lambda *a, **k: (calls.append(1), {"available": False, "generated_at": 1.0})[1]
+        try:
+            ov._CACHE.clear()
+            ov.snapshot(self.dir / "onbellek")
+            ov.snapshot(self.dir / "onbellek")
+            self.assertEqual(len(calls), 1)                      # ikinci istek önbellekten
+            ov.snapshot(self.dir / "onbellek", now=NOW)           # zaman verilirse (testler) önbellek kullanılmaz
+            self.assertEqual(len(calls), 2)
+        finally:
+            ov._snapshot = orig
+            ov._CACHE.clear()
+
     def test_missing_state_dir_is_unavailable_not_an_error(self):
         out = ov.snapshot(self.dir / "yok", now=NOW)
         self.assertEqual(out["available"], False)
