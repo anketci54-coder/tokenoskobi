@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -180,21 +181,53 @@ def _factors(db: sqlite3.Connection, now: float) -> dict[str, Any] | None:
 
 
 _CACHE: dict[Any, tuple[float, dict[str, Any]]] = {}
-CACHE_TTL_SEC = 30.0          # panel her istekte 157 bin satırı yeniden taramasın (tek istek ~5 sn CPU); zaman verilmeden çağrılırsa 30 sn önbellek
+_LOCKS: dict[Any, threading.Lock] = {}
+_USED: dict[Any, float] = {}
+CACHE_TTL_SEC = 60.0          # panel her istekte 157 bin satırı yeniden taramasın (tek hesap ~5 sn CPU)
+STALE_MAX_SEC = 600.0         # bundan eskiyse beklenir; daha yeniyse eski veri hemen verilir, yenisi arka planda hazırlanır
+KEEP_WARM_SEC = 50.0          # panel açıkken önbellek arka planda bu aralıkla yenilenir: kullanıcı hiç beklemesin
+
+
+def _refresh(key: Any, state_dir: Path, news_path: Path | None, packets_dir: Path | None) -> None:
+    lock = _LOCKS.setdefault(key, threading.Lock())
+    if not lock.acquire(blocking=False):
+        return                                      # zaten biri yeniliyor
+    try:
+        t = time.time()
+        _CACHE[key] = (t, _snapshot(state_dir, news_path, t, packets_dir))
+    except Exception:
+        pass                                        # eski veri kalır, sonraki turda yeniden denenir
+    finally:
+        lock.release()
+
+
+def _keep_warm(key: Any, state_dir: Path, news_path: Path | None, packets_dir: Path | None) -> None:
+    while time.time() - _USED.get(key, 0) < STALE_MAX_SEC:      # son 10 dakikada kullanıldıysa sürdür
+        time.sleep(KEEP_WARM_SEC)
+        _refresh(key, state_dir, news_path, packets_dir)
+    _USED.pop(key, None)
 
 
 def snapshot(state_dir: Path, news_path: Path | None = None, now: float | None = None,
              packets_dir: Path | None = None) -> dict[str, Any]:
-    if now is None:
-        key = (str(state_dir), str(news_path), str(packets_dir))
-        hit = _CACHE.get(key)
-        t = time.time()
-        if hit and t - hit[0] < CACHE_TTL_SEC:
-            return hit[1]
-        out = _snapshot(state_dir, news_path, t, packets_dir)
-        _CACHE[key] = (t, out)
-        return out
-    return _snapshot(state_dir, news_path, now, packets_dir)
+    if now is not None:
+        return _snapshot(state_dir, news_path, now, packets_dir)
+    key = (str(state_dir), str(news_path), str(packets_dir))
+    t = time.time()
+    first_use = key not in _USED
+    _USED[key] = t
+    hit = _CACHE.get(key)
+    if hit and t - hit[0] < STALE_MAX_SEC:
+        if t - hit[0] >= CACHE_TTL_SEC:
+            threading.Thread(target=_refresh, args=(key, state_dir, news_path, packets_dir), daemon=True).start()
+        if first_use:
+            threading.Thread(target=_keep_warm, args=(key, state_dir, news_path, packets_dir), daemon=True).start()
+        return hit[1]
+    out = _snapshot(state_dir, news_path, t, packets_dir)
+    _CACHE[key] = (t, out)
+    if first_use:
+        threading.Thread(target=_keep_warm, args=(key, state_dir, news_path, packets_dir), daemon=True).start()
+    return out
 
 
 def _snapshot(state_dir: Path, news_path: Path | None, now: float, packets_dir: Path | None) -> dict[str, Any]:
