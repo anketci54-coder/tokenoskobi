@@ -122,6 +122,13 @@ class SellTestVersionTests(unittest.TestCase):
         self.assertEqual((g["fired_pass"]["n"], g["fired_clean"]["n"]), (0, 0))
         self.assertEqual(out["sim"].get("OLD_VERSION"), 1)
 
+    def test_live_current_version_result_is_counted_as_its_status_not_old_version(self):
+        db = self._db()
+        db.execute("UPDATE signals SET sim_status='PASS', sim_version=? WHERE pair='p0'", (sl.SIM_VERSION,))     # retro_version boş: canlı kayıt
+        out = sl.stats(db, now=8 * H)
+        self.assertEqual(out["sim"].get("PASS"), 1)
+        self.assertNotIn("OLD_VERSION", out["sim"])
+
     def test_decision_fields(self):
         db = self._db()
         db.execute("UPDATE signals SET sim_status='PASS', sim_version=" + str(sl.SIM_VERSION) + "")

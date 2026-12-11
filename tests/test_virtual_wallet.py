@@ -136,6 +136,14 @@ class LivePnlTests(unittest.TestCase):
 
 
 class SellTestFilterTests(unittest.TestCase):
+    def setUp(self):
+        self._old = (vw.FILTER_START_T, vw.STRICT_FROM_T)
+        vw.FILTER_START_T = T0 + 5                      # sabit filtre başlangıcı (üretimde sabit bir sayı; test için yakın)
+        vw.STRICT_FROM_T = T0 + 1000
+
+    def tearDown(self):
+        vw.FILTER_START_T, vw.STRICT_FROM_T = self._old
+
     def _db(self, statuses):
         db = make([(T0 + i * 10, 1e6, "KEPT", None, 1.0) for i in range(len(statuses))])
         db.execute("ALTER TABLE signals ADD COLUMN sim_status TEXT")
@@ -158,7 +166,27 @@ class SellTestFilterTests(unittest.TestCase):
         r = vw.simulate(db, now=T0 + 10 * H)
         self.assertEqual((r["taken"], r["skipped_sim"]), (2, 0))
 
+    def test_old_version_pass_is_skipped_after_strict_cutover_but_history_is_kept(self):
+        db = self._db(["PASS", "PASS", "PASS"])
+        db.execute("ALTER TABLE signals ADD COLUMN sim_version INTEGER")
+        db.execute("UPDATE signals SET sim_version=NULL WHERE pair='p0'")                              # eski sürüm, kesim öncesi: kalır
+        db.execute("UPDATE signals SET sim_version=NULL, evaluated_at=? WHERE pair='p1'", (T0 + 1500,))     # eski sürüm, kesim sonrası: girilmez
+        db.execute("UPDATE signals SET sim_version=?, evaluated_at=? WHERE pair='p2'", (vw.sl.SIM_VERSION, T0 + 1500))   # güncel sürüm: girilir
+        db.execute("UPDATE signals SET evaluated_at=? WHERE pair='p0'", (T0 + 100,))
+        db.executemany("INSERT INTO liq_series VALUES(?,?,?,?)", [("p0", T0 + 105, 1e6, 1e6), ("p1", T0 + 1505, 1e6, 1e6), ("p2", T0 + 1505, 1e6, 1e6)])
+        r = vw.simulate(db, now=T0 + 20 * H)
+        self.assertEqual((r["taken"], r["skipped_sim"]), (2, 1))
+
+    def test_filter_start_is_a_constant_not_the_first_test_time(self):
+        db = self._db(["PASS", None])
+        db.execute("UPDATE signals SET sim_at=? WHERE pair='p0'", (T0 + 9999,))               # sim_at sonradan değişse de filtre kaymaz
+        db.execute("UPDATE signals SET evaluated_at=?", (T0 + 100,))
+        db.executemany("INSERT INTO liq_series VALUES(?,?,?,?)", [(f"p{i}", T0 + 105, 1e6, 1e6) for i in range(2)])
+        r = vw.simulate(db, now=T0 + 10 * H)
+        self.assertEqual((r["taken"], r["skipped_sim"]), (1, 1))
+
     def test_no_filter_without_any_result(self):
+        vw.FILTER_START_T = T0 + 10 ** 7                # filtre henüz başlamadı
         db = self._db([None, None])
         r = vw.simulate(db, now=T0 + 10 * H)
         self.assertEqual((r["taken"], r["skipped_sim"], r["sim_filter"]), (2, 0, False))

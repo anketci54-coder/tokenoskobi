@@ -17,6 +17,8 @@ from typing import Any
 from services.market import signal_log as sl
 
 START_T = 1796853600.0          # 2026-12-09 22:00 UTC = 2026-12-10 00:00 (UTC+2)
+FILTER_START_T = 1796891302.0   # satış testi filtresinin başladığı an (ilk test kaydı; sabit, sonradan kayamaz)
+STRICT_FROM_T = 1797026400.0    # 2026-12-12 00:00 (UTC+2) ve sonrası: yalnızca güncel sürüm (SIM_VERSION) testinden PASS alan sinyaller. Öncesi eski kuralla kalır (geçmiş yeniden yazılmaz)
 START_CASH = 1000.0
 BALANCE_PCT = 0.05
 POOL_PCT = 0.005
@@ -36,22 +38,23 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
     now = time.time() if now is None else now
     try:
         have = {r[1] for r in db.execute("PRAGMA table_info(signals)")}
-        sim_cols = ("s.sim_status, s.sim_rt_loss, s.evaluated_at, s.sim_decimals" if "sim_decimals" in have else
-                    "s.sim_status, s.sim_rt_loss, s.evaluated_at, NULL" if "sim_status" in have else "NULL, NULL, s.evaluated_at, NULL")
+        sim_cols = ", ".join(("s.sim_status" if "sim_status" in have else "NULL", "s.sim_rt_loss" if "sim_rt_loss" in have else "NULL", "s.evaluated_at",
+                              "s.sim_decimals" if "sim_decimals" in have else "NULL", "s.sim_version" if "sim_version" in have else "NULL"))
         rows = db.execute(
             "SELECT s.pair, s.token, s.entry_t, s.entry_liq, s.entry_tok, s.mom, s.quote, p.status, p.decided_at, p.watch_until, " + sim_cols +
             " FROM signals s JOIN pairs p ON p.pair = s.pair WHERE s.rule=? AND s.fired=1 AND s.entry_t>=? ORDER BY s.entry_t",
             (sl.RULE, START_T)).fetchall()
         # satış testi filtresi, ilk test sonucunun kaydedildiği andan itibaren geçerlidir (öncesindeki sinyaller testsizdi, kural geriye işlemez)
-        filter_from = db.execute("SELECT MIN(sim_at) FROM signals").fetchone()[0] if "sim_at" in have else None
+        filter_from = FILTER_START_T if "sim_at" in have else None
         bnb = [(r[0], r[1]) for r in db.execute("SELECT t, usdt FROM bnb_price WHERE usdt>0 ORDER BY t")]
     except sqlite3.Error:
         return None
     plans = []      # her biri: giriş zamanı, çıkış zamanı, havuz (USDT), quote türü, ...
     nodata = 0
     skipped_sim = 0
-    for pair, token, entry_t, q, tk, mom, quote, status, decided, watch_until, sim_status, sim_loss, evaluated_at, sim_dec in rows:
-        if filter_from is not None and evaluated_at >= filter_from and sim_status != "PASS":
+    for pair, token, entry_t, q, tk, mom, quote, status, decided, watch_until, sim_status, sim_loss, evaluated_at, sim_dec, sim_ver in rows:
+        stale = evaluated_at >= STRICT_FROM_T and (sim_ver or 0) < sl.SIM_VERSION      # eski sürüm testine güvenilmez
+        if filter_from is not None and evaluated_at >= filter_from and (sim_status != "PASS" or stale):
             skipped_sim += 1                      # satış testini geçemedi (veya henüz sonuçlanmadı): girilmez
             continue
         ep = sl.realistic_entry(db, pair, evaluated_at, entry_t)       # sinyal ancak değerlendirildiğinde bilinir: giriş o andan sonraki ilk okumadan
@@ -171,7 +174,7 @@ def simulate(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]
     equity = cash + open_cost + unres_cost
     return {"start_cash": START_CASH, "start_t": START_T, "balance_pct": BALANCE_PCT, "pool_pct": POOL_PCT, "max_size": MAX_SIZE,
             "taken": len(taken), "closed": closed, "open": open_n, "unresolved": unresolved, "wins": wins,
-            "skipped_cash": skipped_cash, "skipped_small": skipped_small, "skipped_nodata": nodata, "skipped_sim": skipped_sim, "sim_filter": filter_from is not None,
+            "skipped_cash": skipped_cash, "skipped_small": skipped_small, "skipped_nodata": nodata, "skipped_sim": skipped_sim, "sim_filter": filter_from is not None and now >= filter_from,
             "unrealized": unrealized_total, "equity_est": cash + open_cost + unres_cost + unrealized_total,
             "cash": cash, "open_cost": open_cost, "unresolved_cost": unres_cost, "equity": equity, "equity_worst": cash + open_cost, "pnl_pct": 100 * (equity / START_CASH - 1),
             "max_drawdown_pct": 100 * max_dd, "last": log[-5:], "curve": curve[-80:],

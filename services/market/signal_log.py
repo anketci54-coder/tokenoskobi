@@ -144,7 +144,7 @@ def stats(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any] | 
     sims: dict[str, int] = {}
     for r in rows:
         if r[6]:
-            key = "UNTESTED" if not r[12] else (r[12] if (r[16] or 0) >= SIM_VERSION else "OLD_VERSION")    # eski (tek bloklu) sürümün kaydı güvenilmez
+            key = "UNTESTED" if not r[12] else (r[12] if (r[15] or 0) >= SIM_VERSION else "OLD_VERSION")    # eski (tek bloklu) sürümün kaydı güvenilmez
             sims[key] = sims.get(key, 0) + 1
     result: dict[str, Any] = {"rule": RULE, "total": len(rows), "fired": sum(r[6] for r in rows), "holds": {}, "sim": sims,
                               "decision": {"n": DECISION_N, "days": DECISION_DAYS, "max_top_share": 0.30}}

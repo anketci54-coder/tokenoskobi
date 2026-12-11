@@ -25,7 +25,7 @@ MAX_PER_CYCLE = 4
 MAX_TRIES = 3
 
 DECIMALS_CALL = "0x313ce567"
-SIM_VERSION = 3                                               # 1 = tek bloklu (PR #71), 2 = iki bloklu ama bozuk ince havuz probu, 3 = düzeltilmiş prob. Ölçüm mantığı değişince artırılır
+SIM_VERSION = 4                                               # 1 = tek bloklu (PR #71), 2 = iki bloklu ama bozuk ince havuz probu, 3 = prob düzeltildi ama alımdan SONRA okunuyordu, 4 = prob alımdan ÖNCE. Ölçüm mantığı değişince artırılır
 PROBE_DIV = 10                                                # fiyat etkisi: 0,02 BNB'lik alım, 0,002 BNB'lik alımın 10 katıyla karşılaştırılır (çok küçük miktar yuvarlamayı bozar)
 THIN_IMPACT = 0.10                                            # 0,02 BNB'lik alım fiyatı bundan fazla oynatıyorsa havuz ince sayılır
 COLUMNS = (("sim_status", "TEXT"), ("sim_buy_tax", "REAL"), ("sim_rt_loss", "REAL"), ("sim_at", "REAL"), ("sim_tries", "INTEGER DEFAULT 0"), ("sim_decimals", "INTEGER"), ("retro_status", "TEXT"), ("sim_version", "INTEGER"), ("retro_version", "INTEGER"))
@@ -91,22 +91,22 @@ def check_token(rpc: Rpc, token: str, quote: str, usdt: str) -> dict[str, Any]:
     block = rpc("eth_blockNumber", [])
     first = _simulate(rpc, block, [[
         {"from": FAKE, "to": ROUTER, "data": _data_get_out(AMT_WEI, buy_path)},
+        {"from": FAKE, "to": ROUTER, "data": _data_get_out(AMT_WEI // PROBE_DIV, buy_path)},     # prob alımdan ÖNCE: alım havuzu değiştirir
         {"from": FAKE, "to": token, "data": _data_balance(FAKE)},
         {"from": FAKE, "to": ROUTER, "value": hex(AMT_WEI), "data": _data_buy(buy_path)},
         {"from": FAKE, "to": token, "data": _data_balance(FAKE)},
-        {"from": FAKE, "to": token, "data": DECIMALS_CALL},
-        {"from": FAKE, "to": ROUTER, "data": _data_get_out(AMT_WEI // PROBE_DIV, buy_path)}]])[0]
-    decimals = _word(first[4]) if _ok(first[4]) else None
+        {"from": FAKE, "to": token, "data": DECIMALS_CALL}]])[0]
+    decimals = _word(first[5]) if _ok(first[5]) else None
     if decimals is not None and not 0 <= decimals <= 36:
         decimals = None
-    if not _ok(first[0]) or not _ok(first[1]) or not _ok(first[2]) or not _ok(first[3]):
+    if not _ok(first[0]) or not _ok(first[2]) or not _ok(first[3]) or not _ok(first[4]):
         return {"status": "NO_BUY", "buy_tax": None, "rt_loss": None, "decimals": decimals}
-    expected, before, after = _word(first[0]), _word(first[1]) or 0, _word(first[3])
+    expected, before, after = _word(first[0]), _word(first[2]) or 0, _word(first[4])
     if not after or after <= before or not expected:
         return {"status": "NO_BUY", "buy_tax": None, "rt_loss": None, "decimals": decimals}
     got = after - before
     buy_tax = 1 - got / expected
-    small = _word(first[5]) if _ok(first[5]) else None
+    small = _word(first[1]) if _ok(first[1]) else None
     impact = (1 - expected / (PROBE_DIV * small)) if small else None       # küçük alıma göre fiyat etkisi: havuz inceliği ölçüsü
     thin = impact is None or impact > THIN_IMPACT or impact < -0.05     # sabit çarpımda etki >= 0 olmalı; negatifse okuma güvenilmez
     buy_block, sell_block = _simulate(rpc, block, [
