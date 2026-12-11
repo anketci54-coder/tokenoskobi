@@ -606,7 +606,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValidationError("INVALID_HISTORY_LIMIT") from exc
                 return self.send_json(200, history_records(limit))
             if path in ("/", "/overview", "/overview/", "/panel", "/panel/", "/panel/panel_v2", "/panel/panel_v2/"):
-                return self.send_json(200, SLICE02.OVERVIEW_HTML, "text/html; charset=utf-8")
+                return self.send_json(200, SLICE02.overview_page(), "text/html; charset=utf-8")
             if path == "/api/v1/overview":
                 return self.send_json(
                     200,

@@ -1008,6 +1008,15 @@ def analyze(token: str) -> dict[str, Any]:
 
 
 OVERVIEW_HTML = (Path(__file__).resolve().parents[2] / "web/overview.html").read_text(encoding="utf-8")
+
+
+def overview_page() -> str:
+    """Panel sayfası, ilk veriyle birlikte (önbellekli anlık görüntü): açılırken boş kutu görünmesin. Veri alınamazsa boş sayfa."""
+    try:
+        boot = json.dumps(overview_snapshot(WATCHER_STATE_DIR, ROOT / "data/tokenoskobi_news.sqlite"), ensure_ascii=False, default=str)
+    except Exception:
+        return OVERVIEW_HTML
+    return OVERVIEW_HTML.replace("/*__BOOT__*/null", boot.replace("</", "<\\/").replace("<!--", "<\\!--"), 1)
 WATCHER_STATE_DIR = Path(os.getenv("TOKENOSKOBI_WATCHER_STATE_DIR") or Path.home() / ".local/state/tokenoskobi/watcher")
 
 
@@ -1046,7 +1055,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/healthz":
             return self.sendj(200, {"ok": True, "authority": "READ_ONLY_ADVISORY"})
         if path in ("/", "/overview", "/overview/", "/panel", "/panel/", "/panel/panel_v2", "/panel/panel_v2/"):
-            return self.sendj(200, OVERVIEW_HTML, "text/html; charset=utf-8")
+            return self.sendj(200, overview_page(), "text/html; charset=utf-8")
         if path == "/api/v1/overview":
             try:
                 return self.sendj(200, overview_snapshot(WATCHER_STATE_DIR, ROOT / "data/tokenoskobi_news.sqlite"))
