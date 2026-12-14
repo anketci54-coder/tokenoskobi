@@ -65,7 +65,8 @@ class FileSigner(Signer):
         self.address = self._account.address
 
     def sign(self, tx: dict[str, Any]) -> str:
-        raw = self._account.sign_transaction(tx).raw_transaction
+        from eth_utils import to_checksum_address          # eth_account küçük harfli "to" adresini reddeder (token adresleri veritabanında küçük harfli)
+        raw = self._account.sign_transaction({**tx, "to": to_checksum_address(tx["to"])}).raw_transaction
         return "0x" + bytes(raw).hex()
 
     def tx_hash(self, raw: str) -> str:

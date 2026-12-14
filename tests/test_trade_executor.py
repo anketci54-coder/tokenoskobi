@@ -3,6 +3,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+from unittest import mock
 import unittest
 from pathlib import Path
 
@@ -316,6 +317,17 @@ class TradeExecutorTests(unittest.TestCase):
             e.run_once(self.src, self.now + 200)
             self.assertEqual(self.status(), ["CLOSED"])
             self.assertEqual(list(sd.iterdir()), [])                                      # işlenen bayraklar (bilinmeyen token dahil) silinir
+
+    def test_file_signer_gives_checksummed_to_address(self):
+        import sys, types
+        seen = []
+        acct = types.SimpleNamespace(address=ME, sign_transaction=lambda tx: (seen.append(tx), types.SimpleNamespace(raw_transaction=b"\x01"))[1])
+        fake_account = types.ModuleType("eth_account"); fake_account.Account = types.SimpleNamespace(from_key=lambda k: acct)
+        fake_utils = types.ModuleType("eth_utils"); fake_utils.to_checksum_address = lambda a: "CHK:" + a
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(sys.modules, {"eth_account": fake_account, "eth_utils": fake_utils}):
+            p = Path(d) / "k"; p.write_text("ab" * 32); p.chmod(0o600)
+            te.FileSigner(p).sign({"to": TOKEN, "value": 0})
+        self.assertEqual(seen[0]["to"], "CHK:" + TOKEN)
 
     def test_live_needs_signer(self):
         with self.assertRaises(ValueError):
