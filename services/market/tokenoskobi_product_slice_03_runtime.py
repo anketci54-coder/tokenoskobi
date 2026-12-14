@@ -284,6 +284,10 @@ class Handler(CORE.Handler):
                         str(payload.get("token_address") or "")
                     ),
                 )
+            if path == "/api/v1/sell":                                   # panelden "SAT": yürütücüye işaret bırakır (satışı yürütücü yapar)
+                from services.market.overview_data import request_sell
+                code, body = request_sell(CORE.SLICE02.WATCHER_STATE_DIR, payload.get("token_address"))
+                return self.send_json(code, body)
             if path == "/api/v1/decisions":
                 return self.send_json(
                     201,
