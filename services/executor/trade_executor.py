@@ -134,14 +134,14 @@ def telegram_notify(text: str) -> None:
 class Executor:
     def __init__(self, rpc: Rpc, db: sqlite3.Connection, address: str, mode: str = "dry", signer: Signer | None = None,
                  notify: Callable[[str], None] = lambda text: None, enabled: Callable[[], bool] = lambda: False,
-                 sleep: Callable[[float], None] = time.sleep, status_path: Path | None = None) -> None:
+                 sleep: Callable[[float], None] = time.sleep, status_path: Path | None = None, sell_now_path: Path | None = None) -> None:
         if mode not in ("dry", "live"):
             raise ValueError("mode")
         if mode == "live" and signer is None:
             raise ValueError("canlı mod için imzalayıcı gerekir")
         self.rpc, self.db, self.address, self.mode, self.signer = rpc, db, address, mode, signer
         self.notify, self.enabled, self.sleep = notify, enabled, sleep
-        self.status_path = status_path
+        self.status_path, self.sell_now_path = status_path, sell_now_path
         self.db.execute(SCHEMA)
         self.db.commit()
 
@@ -275,10 +275,10 @@ class Executor:
         return fixed
 
     # ---- 6 saat sonra satış ----
-    def sells(self, now: float) -> int:
+    def sells(self, now: float, force: bool = False) -> int:
         done = 0
         rows = self.db.execute("SELECT id, token, quote, tokens, status, sell_tries, buy_wei FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')"
-                               " AND sell_due<=?", (now,)).fetchall()
+                               " AND (sell_due<=? OR ?)", (now, 1 if force else 0)).fetchall()
         for row_id, token, quote, tokens, status, tries, buy_wei in rows:
             _, sell_path = self._paths(token, quote)
             if status == "DRY_OPEN":
@@ -291,7 +291,7 @@ class Executor:
                 self.notify(f"[DENEME] Satacaktım: {token} | {buy_wei / 1e18:.5f} -> {out / 1e18:.5f} BNB ({(out / buy_wei - 1) * 100:+.1f}%)")
                 done += 1
                 continue
-            if status == "SELL_FAILED" and tries >= SELL_MAX_TRIES:
+            if status == "SELL_FAILED" and tries >= SELL_MAX_TRIES and not force:
                 continue
             try:
                 held = self._token_balance(token)
@@ -322,6 +322,16 @@ class Executor:
                         (token, pair, quote, "SKIPPED", 1 if self.mode == "dry" else 0, sim_at, note[:300]))
         self.db.commit()
 
+    def _open_quotes(self) -> dict[str, int]:
+        """Açık işlemlerin şu an satılırsa tahmini BNB karşılığı (havuz fiyatından; satış vergisi ve ücret düşülmemiş). Hata o işlemi atlar."""
+        out: dict[str, int] = {}
+        for token, quote, tokens in self.db.execute("SELECT token, quote, tokens FROM trades WHERE status IN ('OPEN','DRY_OPEN') AND tokens>0").fetchall():
+            try:
+                out[token.lower()] = self._quote(int(tokens), self._paths(token, quote)[1])
+            except Exception:
+                continue
+        return out
+
     def write_status(self, now: float) -> None:
         """Panel için durum dosyası (anahtar içermez): canlı mı, adres, bakiye, yeni alım açık mı. Hata servisi durdurmaz."""
         if self.status_path is None:
@@ -332,7 +342,8 @@ class Executor:
             balance = None
         try:
             tmp = self.status_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"t": now, "mode": self.mode, "address": self.address, "bnb_wei": balance, "enabled": bool(self.enabled())}))
+            tmp.write_text(json.dumps({"t": now, "mode": self.mode, "address": self.address, "bnb_wei": balance, "enabled": bool(self.enabled()),
+                                       "quotes": self._open_quotes()}))
             tmp.replace(self.status_path)
         except OSError:
             pass
@@ -340,7 +351,13 @@ class Executor:
     def run_once(self, src: sqlite3.Connection, now: float | None = None) -> dict[str, int]:
         now = time.time() if now is None else now
         self.reconcile(now)
-        sold = self.sells(now)            # önce satışlar: açık işlemler her zaman kapatılabilmeli
+        force = self.sell_now_path is not None and self.sell_now_path.exists()     # kullanıcı "hemen sat" dedi: tüm açık işlemler 6 saati beklemeden satılır
+        sold = self.sells(now, force)     # önce satışlar: açık işlemler her zaman kapatılabilmeli
+        if force:
+            try:
+                self.sell_now_path.unlink()                                           # type: ignore[union-attr]
+            except OSError:
+                pass
         bought = self.buys(src, now)
         self.write_status(now)
         return {"buys": bought, "sells": sold}
@@ -364,7 +381,7 @@ def main() -> int:
         return 2
     src = sqlite3.connect("file:" + os.environ.get("TOKENOSKOBI_DB", "/root/.local/state/tokenoskobi/watcher/pairs.sqlite") + "?mode=ro", uri=True)
     ex = Executor(ResilientRpc(urls, market.rpc), sqlite3.connect(STATE_DIR / "executor.sqlite"), address, mode, signer,
-                  telegram_notify, lambda: (STATE_DIR / "ENABLED").exists(), status_path=STATE_DIR / "status.json")
+                  telegram_notify, lambda: (STATE_DIR / "ENABLED").exists(), status_path=STATE_DIR / "status.json", sell_now_path=STATE_DIR / "SELL_NOW")
     print(f"yürütücü başladı: mod={mode} adres={address}", flush=True)
     while True:
         try:

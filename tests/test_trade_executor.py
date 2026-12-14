@@ -204,7 +204,7 @@ class TradeExecutorTests(unittest.TestCase):
             e.run_once(self.src, self.now)
             data = json.loads(path.read_text())
             self.assertEqual((data["mode"], data["address"], data["enabled"]), ("dry", ME, True))
-            self.assertEqual(set(data), {"t", "mode", "address", "bnb_wei", "enabled"})
+            self.assertEqual(set(data), {"t", "mode", "address", "bnb_wei", "enabled", "quotes"})
 
     def test_transient_receipt_errors_do_not_fail_the_buy(self):
         self.signal()
@@ -274,6 +274,32 @@ class TradeExecutorTests(unittest.TestCase):
         dead = te.ResilientRpc(["a"], call, rounds=2, sleep=lambda s: None)
         with self.assertRaises(OSError):
             dead("eth_x", [])
+
+    def test_status_file_carries_open_trade_quotes(self):
+        import json
+        self.signal()
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "status.json"
+            chain = FakeChain(expected=1000)
+            e = te.Executor(chain, self.db, ME, "dry", None, self.msgs.append, lambda: True, sleep=lambda s: None, status_path=path)
+            e.run_once(self.src, self.now)
+            e.run_once(self.src, self.now + 20)
+            self.assertEqual(json.loads(path.read_text())["quotes"], {TOKEN: 1000})
+
+    def test_sell_now_flag_sells_open_trade_early_and_is_removed(self):
+        self.signal()
+        chain = FakeChain(out_bnb=int(0.0005 * ONE_BNB))
+        with tempfile.TemporaryDirectory() as d:
+            flag = Path(d) / "SELL_NOW"
+            e = te.Executor(chain, self.db, ME, "live", FakeSigner(), self.msgs.append, lambda: True, sleep=lambda s: None, sell_now_path=flag)
+            e.run_once(self.src, self.now)
+            self.assertEqual(self.status(), ["OPEN"])
+            e.run_once(self.src, self.now + 600)                                          # bayrak yok: 6 saat dolmadı, satılmaz
+            self.assertEqual(self.status(), ["OPEN"])
+            flag.write_text("")
+            e.run_once(self.src, self.now + 700)
+            self.assertEqual(self.status(), ["CLOSED"])
+            self.assertFalse(flag.exists())
 
     def test_live_needs_signer(self):
         with self.assertRaises(ValueError):

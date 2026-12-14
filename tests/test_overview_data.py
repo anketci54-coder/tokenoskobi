@@ -177,6 +177,15 @@ class OverviewTests(unittest.TestCase):
         closed = [t for t in real["trades"] if t["status"] == "CLOSED"][0]
         self.assertAlmostEqual(closed["net_pct"], 8.0, places=6)       # %10 brüt - %2 ücret
         self.assertEqual(len(real["trades"]), 2)                       # atlananlar listede yok
+        ex2 = sqlite3.connect(base / "executor" / "executor.sqlite")
+        ex2.execute("INSERT INTO trades(token,pair,quote,status,dry,buy_t,buy_wei,tokens,sell_due) VALUES(?,?,?,?,?,?,?,?,?)",
+                    ("0x" + "7" * 40, "p4", "q", "OPEN", 0, NOW - 60, e18 // 100, 5, NOW + 3600))
+        ex2.commit()
+        ex2.close()
+        (base / "executor" / "status.json").write_text(json.dumps({"t": NOW - 30, "mode": "live", "quotes": {"0x" + "7" * 40: e18 // 100 * 9 // 10}}))
+        open_row = [t for t in ov.snapshot(base / "watcher", None, now=NOW)["real"]["trades"] if t["status"] == "OPEN"][0]
+        self.assertAlmostEqual(open_row["now_pct"], -10.0, places=6)
+        self.assertAlmostEqual(open_row["now_bnb"], 0.009)
         (base / "executor" / "status.json").write_text(json.dumps({"t": NOW - 600}))
         self.assertFalse(ov.snapshot(base / "watcher", None, now=NOW)["real"]["alive"])
 

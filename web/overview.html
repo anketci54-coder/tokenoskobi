@@ -304,7 +304,10 @@ function renderReal(box, R){
     tr.appendChild(el("td", "", r.buy_t ? new Date(r.buy_t * 1000).toLocaleString("tr-TR", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "—"));
     const open = r.status === "OPEN" || r.status === "DRY_OPEN";
     tr.appendChild(el("td", r.status === "UNKNOWN" || r.status === "SELL_FAILED" ? "neg" : "", (NAMES[r.status] || r.status) + (open && r.sell_due ? (r.sell_due > now ? " · " + dur(r.sell_due - now) + " kaldı" : " · satış sırada") : "")));
-    const g = el("td", "r " + (r.net_pct === null || r.net_pct === undefined ? "mu" : cls(r.net_pct)), r.net_pct === null || r.net_pct === undefined ? "—" : "%" + sgn(r.net_pct, 1));
+    const live = r.net_pct === null || r.net_pct === undefined ? r.now_pct : null;
+    const g = el("td", "r " + (r.net_pct !== null && r.net_pct !== undefined ? cls(r.net_pct) : live !== null && live !== undefined ? cls(live) : "mu"),
+      r.net_pct !== null && r.net_pct !== undefined ? "%" + sgn(r.net_pct, 1) : live !== null && live !== undefined ? "≈ %" + sgn(live, 1) : "—");
+    if(live !== null && live !== undefined) g.title = "Şu an satsak tahmini " + r.now_bnb.toFixed(5) + " BNB (havuz fiyatından; satış vergisi ve işlem ücreti düşülmemiş, gerçek sonuç biraz daha kötü olabilir)";
     if(r.net_pct !== null && r.net_pct !== undefined) g.title = "Alım " + r.buy_bnb.toFixed(5) + " BNB, satıştan gelen " + r.out_bnb.toFixed(5) + " BNB, toplam ücret " + r.fee_bnb.toFixed(5) + " BNB";
     tr.appendChild(g);
     tr.appendChild(el("td", "r " + (r.sim_pct === null || r.sim_pct === undefined ? "mu" : cls(r.sim_pct)), r.sim_pct === null || r.sim_pct === undefined ? "—" : "%" + sgn(r.sim_pct, 1)));
