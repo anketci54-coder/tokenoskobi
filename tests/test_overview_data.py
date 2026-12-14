@@ -155,6 +155,21 @@ class OverviewTests(unittest.TestCase):
         base = self._real_tree()
         self.assertIsNone(ov.snapshot(base / "watcher", None, now=NOW)["real"])
 
+    def test_request_sell_only_for_open_trades_and_writes_flag(self):
+        from services.executor import trade_executor as te
+        base = self._real_tree()
+        ex = sqlite3.connect(base / "executor" / "executor.sqlite")
+        ex.execute(te.SCHEMA)
+        for tok, st in (("0x" + "7" * 40, "OPEN"), ("0x" + "8" * 40, "CLOSED")):
+            ex.execute("INSERT INTO trades(token,pair,quote,status,dry,buy_t,buy_wei,tokens,sell_due) VALUES(?,?,?,?,?,?,?,?,?)", (tok, "p", "q", st, 0, NOW, 1, 5, NOW + 1))
+        ex.commit()
+        ex.close()
+        self.assertEqual(ov.request_sell(base / "watcher", "bozuk")[0], 400)
+        self.assertEqual(ov.request_sell(base / "watcher", "0x" + "8" * 40)[0], 409)      # kapanmış işlem satılmaz
+        self.assertEqual(ov.request_sell(base / "watcher", "0x" + "a" * 40)[0], 409)      # bilinmeyen token
+        self.assertEqual(ov.request_sell(base / "watcher", "0x" + "7" * 40), (200, {"ok": True}))
+        self.assertTrue((base / "executor" / "sell" / ("0x" + "7" * 40)).exists())
+
     def test_real_trades_block_shows_status_totals_and_net_after_fees(self):
         from services.executor import trade_executor as te
         base = self._real_tree()

@@ -301,6 +301,22 @@ class TradeExecutorTests(unittest.TestCase):
             self.assertEqual(self.status(), ["CLOSED"])
             self.assertFalse(flag.exists())
 
+    def test_panel_sell_flag_sells_only_that_token_and_is_removed(self):
+        self.signal()
+        chain = FakeChain(out_bnb=int(0.0005 * ONE_BNB))
+        with tempfile.TemporaryDirectory() as d:
+            sd = Path(d)
+            e = te.Executor(chain, self.db, ME, "live", FakeSigner(), self.msgs.append, lambda: True, sleep=lambda s: None, sell_dir=sd)
+            e.run_once(self.src, self.now)
+            self.assertEqual(self.status(), ["OPEN"])
+            (sd / ("0x" + "9" * 40)).write_text("")                                      # başka token: dokunulmaz, silinir
+            e.run_once(self.src, self.now + 100)
+            self.assertEqual(self.status(), ["OPEN"])
+            (sd / TOKEN.lower()).write_text("")
+            e.run_once(self.src, self.now + 200)
+            self.assertEqual(self.status(), ["CLOSED"])
+            self.assertEqual(list(sd.iterdir()), [])                                      # işlenen bayraklar (bilinmeyen token dahil) silinir
+
     def test_live_needs_signer(self):
         with self.assertRaises(ValueError):
             te.Executor(FakeChain(), self.db, ME, "live", None)

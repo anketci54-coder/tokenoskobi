@@ -312,3 +312,27 @@ def _snapshot(state_dir: Path, news_path: Path | None, now: float, packets_dir: 
         db.close()
         if news is not None:
             news.close()
+
+
+def request_sell(state_dir: Path, token: str) -> tuple[int, dict[str, Any]]:
+    """Panelden "SAT": açık bir gerçek işlem için yürütücüye işaret dosyası bırakır (satışı yürütücü yapar; burada anahtar/cüzdan yok)."""
+    import re
+    if not isinstance(token, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", token):
+        return 400, {"error": "INVALID_TOKEN"}
+    token = token.lower()
+    ex_dir = state_dir.parent / "executor"
+    ex = _open(ex_dir / "executor.sqlite")
+    if ex is None:
+        return 404, {"error": "NO_EXECUTOR"}
+    try:
+        row = ex.execute("SELECT status FROM trades WHERE lower(token)=?", (token,)).fetchone()
+    finally:
+        ex.close()
+    if row is None or row[0] not in ("OPEN", "DRY_OPEN", "SELL_FAILED"):
+        return 409, {"error": "NOT_SELLABLE", "status": row[0] if row else None}
+    try:
+        (ex_dir / "sell").mkdir(exist_ok=True)
+        (ex_dir / "sell" / token).write_text("")
+    except OSError as exc:
+        return 500, {"error": "WRITE_FAILED", "detail": type(exc).__name__}
+    return 200, {"ok": True}

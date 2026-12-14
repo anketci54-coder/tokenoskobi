@@ -294,7 +294,7 @@ function renderReal(box, R){
   const list = R.trades || [];
   if(!list.length){ box.appendChild(el("div", "mu", "Henüz işlem yok. Satış testini geçen yeni sinyal bekleniyor.")); return; }
   const t = el("table", "tr"), hr = el("tr");
-  [["Token", ""], ["Alım", "r"], ["Zaman", ""], ["Durum", ""], ["Gerçek sonuç", "r"], ["Sanal sonuç", "r"]].forEach(c => hr.appendChild(el("th", c[1], c[0])));
+  [["Token", ""], ["Alım", "r"], ["Zaman", ""], ["Durum", ""], ["Gerçek sonuç", "r"], ["Sanal sonuç / işlem", "r"]].forEach(c => hr.appendChild(el("th", c[1], c[0])));
   const th = el("thead"); th.appendChild(hr); t.appendChild(th);
   const tb = el("tbody"), now = Date.now() / 1000, NAMES = {OPEN: "Açık", DRY_OPEN: "Açık (deneme)", CLOSED: "Kapandı", DRY_CLOSED: "Kapandı (deneme)", BUYING: "Alınıyor", SELLING: "Satılıyor", SELL_FAILED: "Satış başarısız", UNKNOWN: "Belirsiz"};
   list.forEach(r => {
@@ -310,7 +310,18 @@ function renderReal(box, R){
     if(live !== null && live !== undefined) g.title = "Şu an satsak tahmini " + r.now_bnb.toFixed(5) + " BNB (havuz fiyatından; satış vergisi ve işlem ücreti düşülmemiş, gerçek sonuç biraz daha kötü olabilir)";
     if(r.net_pct !== null && r.net_pct !== undefined) g.title = "Alım " + r.buy_bnb.toFixed(5) + " BNB, satıştan gelen " + r.out_bnb.toFixed(5) + " BNB, toplam ücret " + r.fee_bnb.toFixed(5) + " BNB";
     tr.appendChild(g);
-    tr.appendChild(el("td", "r " + (r.sim_pct === null || r.sim_pct === undefined ? "mu" : cls(r.sim_pct)), r.sim_pct === null || r.sim_pct === undefined ? "—" : "%" + sgn(r.sim_pct, 1)));
+    if (open || r.status === "SELL_FAILED") {
+      const td = el("td", "r"), b = el("button", "", "SAT");
+      b.style.cssText = "cursor:pointer;padding:3px 14px;border-radius:6px;border:1px solid #c0566a;background:transparent;color:#ff8a9b;font-weight:600";
+      b.onclick = () => {
+        if (!confirm((r.symbol || "Token") + " şimdi satılsın mı? (anlık tahmin: " + (r.now_pct === null || r.now_pct === undefined ? "?" : "%" + sgn(r.now_pct, 1)) + ")")) return;
+        b.disabled = true; b.textContent = "…";
+        fetch("/api/v1/sell", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token_address: r.token})})
+          .then(x => x.json().then(j => ({ok: x.ok, j}))).then(o => { b.textContent = o.ok ? "sıraya alındı" : "olmadı"; if (!o.ok) b.disabled = false; })
+          .catch(() => { b.textContent = "olmadı"; b.disabled = false; });
+      };
+      td.appendChild(b); tr.appendChild(td);
+    } else tr.appendChild(el("td", "r " + (r.sim_pct === null || r.sim_pct === undefined ? "mu" : cls(r.sim_pct)), r.sim_pct === null || r.sim_pct === undefined ? "—" : "%" + sgn(r.sim_pct, 1)));
     tb.appendChild(tr);
   });
   t.appendChild(tb); const w = el("div", "twrap"); w.appendChild(t); box.appendChild(w);
