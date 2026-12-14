@@ -195,8 +195,8 @@ def _real(state_dir: Path, db: sqlite3.Connection, now: float, wallet: dict[str,
                 trades.append({"token": r["token"], "status": r["status"], "dry": bool(r["dry"]), "buy_t": r["buy_t"], "sell_due": r["sell_due"], "sell_t": r["sell_t"],
                                "buy_bnb": (r["buy_wei"] or 0) / 1e18, "out_bnb": None if r["out_wei"] is None else r["out_wei"] / 1e18,
                                "fee_bnb": fees / 1e18,
-                               "now_bnb": None if r["token"].lower() not in quotes or r["status"] not in ("OPEN", "DRY_OPEN", "SELL_FAILED") else quotes[r["token"].lower()] / 1e18,
-                               "now_pct": None if r["token"].lower() not in quotes or r["status"] not in ("OPEN", "DRY_OPEN", "SELL_FAILED") or not r["buy_wei"] else 100 * (quotes[r["token"].lower()] / r["buy_wei"] - 1), "net_pct": None if net is None else 100 * net / r["buy_wei"],
+                               "now_bnb": None if r["token"].lower() not in quotes or r["status"] not in ("OPEN", "DRY_OPEN") else quotes[r["token"].lower()] / 1e18,
+                               "now_pct": None if r["token"].lower() not in quotes or r["status"] not in ("OPEN", "DRY_OPEN") or not r["buy_wei"] else 100 * (quotes[r["token"].lower()] / r["buy_wei"] - 1), "net_pct": None if net is None else 100 * net / r["buy_wei"],
                                "sim_pct": None if r["token"] not in sim else 100 * sim[r["token"]], "note": (r["note"] or "")[:120],
                                **_token_label(packets_dir, row[0] if row else None)})
         age = None if not st.get("t") else max(0.0, now - st["t"])

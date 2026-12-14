@@ -310,7 +310,11 @@ function renderReal(box, R){
     if(live !== null && live !== undefined) g.title = "Şu an satsak tahmini " + r.now_bnb.toFixed(5) + " BNB (havuz fiyatından; satış vergisi ve işlem ücreti düşülmemiş, gerçek sonuç biraz daha kötü olabilir)";
     if(r.net_pct !== null && r.net_pct !== undefined) g.title = "Alım " + r.buy_bnb.toFixed(5) + " BNB, satıştan gelen " + r.out_bnb.toFixed(5) + " BNB, toplam ücret " + r.fee_bnb.toFixed(5) + " BNB";
     tr.appendChild(g);
-    if (open || r.status === "SELL_FAILED") {
+    if (r.status === "SELL_FAILED") {
+      tr.children[4].textContent = "satılamıyor olabilir"; tr.children[4].className = "r neg";
+      tr.children[4].title = "Satış denemeleri başarısız oldu; havuz fiyatı burada gösterilmez, çünkü satılamayan bir tokenin fiyatı gerçek değildir.";
+      tr.appendChild(el("td", "r mu", "—"));
+    } else if (open) {
       const td = el("td", "r"), b = el("button", "", "SAT");
       b.style.cssText = "cursor:pointer;padding:3px 14px;border-radius:6px;border:1px solid #c0566a;background:transparent;color:#ff8a9b;font-weight:600";
       b.onclick = () => {

@@ -339,7 +339,7 @@ class Executor:
     def _open_quotes(self) -> dict[str, int]:
         """Açık işlemlerin şu an satılırsa tahmini BNB karşılığı (havuz fiyatından; satış vergisi ve ücret düşülmemiş). Hata o işlemi atlar."""
         out: dict[str, int] = {}
-        for token, quote, tokens in self.db.execute("SELECT token, quote, COALESCE(tokens_txt, CAST(tokens AS TEXT)) FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')").fetchall():
+        for token, quote, tokens in self.db.execute("SELECT token, quote, COALESCE(tokens_txt, CAST(tokens AS TEXT)) FROM trades WHERE status IN ('OPEN','DRY_OPEN')").fetchall():
             try:
                 if tokens and int(tokens) > 0:
                     out[token.lower()] = self._quote(int(tokens), self._paths(token, quote)[1])
