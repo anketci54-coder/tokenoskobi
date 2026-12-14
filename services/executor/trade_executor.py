@@ -39,7 +39,13 @@ STATE_DIR = Path(os.environ.get("TOKENOSKOBI_EXEC_DIR", "/root/.local/state/toke
 SCHEMA = ("CREATE TABLE IF NOT EXISTS trades(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, pair TEXT, quote TEXT, status TEXT,"
           " dry INTEGER, signal_sim_at REAL, buy_t REAL, buy_wei INTEGER, buy_tx TEXT, tokens INTEGER, buy_fee_wei INTEGER, sell_due REAL,"
           " sell_t REAL, sell_tx TEXT, out_wei INTEGER, sell_fee_wei INTEGER, sell_tries INTEGER DEFAULT 0, note TEXT, tokens_txt TEXT)")
-BLOCKING = ("BUYING", "UNKNOWN")   # bunlar varken yeni alım yapılmaz
+BLOCKING = ("BUYING", "UNKNOWN", "SELL_FAILED")   # bunlar varken yeni alım yapılmaz (kural: satış yapılamazsa yeni alım yapılmaz)
+MAX_GAS_PRICE = 8 * 10 ** 9        # wei: bundan pahalı gas fiyatında işlem imzalanmaz (BSC normalde 1 gwei civarı)
+MAX_GAS_BUY, MAX_GAS_APPROVE, MAX_GAS_SELL = 450_000, 100_000, 500_000   # eth_estimateGas bunu aşarsa işlem imzalanmaz (gas bombası koruması)
+
+
+class NotSent(RuntimeError):
+    """İşlem imzalanmadan ve gönderilmeden reddedildi (örn. gas sınırı): durum belirsiz değil, yeni alımı kilitlemez."""
 
 
 class Signer:
@@ -171,11 +177,16 @@ class Executor:
         return pre + [token], [token] + list(reversed(pre))
 
     # ---- zincire yazma (yalnızca canlı) ----
-    def _send(self, to: str, data: str, value: int = 0, on_hash: Callable[[str], None] | None = None) -> tuple[str, dict[str, Any]]:
+    def _send(self, to: str, data: str, value: int = 0, on_hash: Callable[[str], None] | None = None, max_gas: int = MAX_GAS_SELL) -> tuple[str, dict[str, Any]]:
+        price = int(self.rpc("eth_gasPrice", []), 16)
+        if price > MAX_GAS_PRICE:
+            raise NotSent(f"gas fiyatı çok yüksek: {price / 1e9:.1f} gwei")
         tx = {"to": to, "value": value, "data": data, "chainId": CHAIN_ID,
               "nonce": int(self.rpc("eth_getTransactionCount", [self.address, "pending"]), 16),
-              "gasPrice": int(self.rpc("eth_gasPrice", []), 16)}
+              "gasPrice": price}
         est = int(self.rpc("eth_estimateGas", [{"from": self.address, "to": to, "value": hex(value), "data": data}]), 16)
+        if est > max_gas:
+            raise NotSent(f"gas tahmini çok yüksek: {est} > {max_gas}")
         tx["gas"] = int(est * GAS_MARGIN)
         raw = self.signer.sign(tx)                                 # type: ignore[union-attr]
         txh = self.signer.tx_hash(raw)                             # type: ignore[union-attr]
@@ -217,7 +228,7 @@ class Executor:
         for pair, token, quote, sim_at, tax in self._candidates(src, now):
             if self.db.execute("SELECT 1 FROM trades WHERE token=?", (token,)).fetchone():
                 continue
-            open_count = self.db.execute("SELECT COUNT(*) FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELLING')").fetchone()[0]
+            open_count = self.db.execute("SELECT COUNT(*) FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELLING','SELL_FAILED')").fetchone()[0]
             size = trade_size_wei(self._balance(), open_count)
             if not size:
                 return done
@@ -246,7 +257,12 @@ class Executor:
                 def keep(h: str, row_id: int = row_id) -> None:
                     self.db.execute("UPDATE trades SET buy_tx=? WHERE id=?", (h, row_id))
                     self.db.commit()
-                txh, rec = self._send(ROUTER, buy_data(min_out, buy_path, self.address, int(now) + 600), size, keep)
+                txh, rec = self._send(ROUTER, buy_data(min_out, buy_path, self.address, int(now) + 600), size, keep, MAX_GAS_BUY)
+            except NotSent as exc:                       # imzalanmadan reddedildi: para gitmedi, belirsizlik yok
+                self.db.execute("UPDATE trades SET status='BUY_FAILED', note=? WHERE id=?", (str(exc)[:300], row_id))
+                self.db.commit()
+                self.notify(f"Alım yapılmadı (gönderilmedi): {token}. {str(exc)[:120]}")
+                continue
             except Exception as exc:
                 # gönderilip gönderilmediği belli değil: tahmin edilmez, yeni alım durur
                 self.db.execute("UPDATE trades SET status='UNKNOWN', note=? WHERE id=?", (str(exc)[:300], row_id))
@@ -316,7 +332,7 @@ class Executor:
                     done += 1
                     continue
                 before = self._balance()
-                _, arec = self._send(token, approve_data(held))
+                _, arec = self._send(token, approve_data(held), max_gas=MAX_GAS_APPROVE)
                 txh, rec = self._send(ROUTER, sell_data(held, 1, sell_path, self.address, int(now) + 600))
                 fee = self._fee(arec) + self._fee(rec)
                 out = self._balance() - before + fee
