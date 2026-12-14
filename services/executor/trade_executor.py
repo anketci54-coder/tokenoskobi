@@ -1,0 +1,287 @@
+"""Küçük tutarlı gerçek işlem yürütücüsü (İSTEĞE BAĞLI, VARSAYILAN KAPALI).
+
+Analiz servislerinden AYRI çalışır: sinyal veritabanını yalnızca OKUR, kendi veritabanına yazar, anahtarı kendi dosyasından okur.
+Üç kilit: (1) varsayılan mod "dry" (hiçbir şey göndermez, yalnızca "şunu alacaktım" diye kaydeder), (2) canlı mod için hem
+TOKENOSKOBI_EXEC_MODE=live hem de ENABLED dosyası gerekir (dosya silinirse yeni alım durur), (3) sert üst sınırlar.
+Sınırlar bakiyeye orantılı: işlem başına bakiyenin %25'i, %20'si işlem ücreti için ayrı kalır, en çok 4 açık işlem, işlem başına en çok 0,02 BNB.
+Strateji değişmez: yalnızca satış testini geçmiş (PASS) MOM30 sinyali, test sonucundan sonra en geç 5 dakika içinde alınır, 6 saat sonra satılır.
+Bilmediğimiz bir durumda (gönderildi mi belli değil) yeni alım durur ve kullanıcıya haber verilir; kendi kendine tahmin etmez.
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable
+
+from services.market.sell_sim import ROUTER, SIM_VERSION, WBNB, _a, _path, _u
+
+Rpc = Callable[[str, list[Any]], Any]
+CHAIN_ID = 56
+SLOT_FRACTION = 0.25               # işlem başına bakiyenin dörtte biri
+GAS_RESERVE_FRACTION = 0.20        # bakiyenin bu kadarına hiç dokunulmaz (işlem ücreti)
+MAX_OPEN = 4
+HOLD_SEC = 6 * 3600                # kural: alımdan 6 saat sonra sat
+MAX_DELAY_SEC = 300                # kural: satış testi sonucundan sonra en geç 5 dakika içinde al
+MAX_TRADE_WEI = 20_000_000_000_000_000   # işlem başına mutlak üst sınır: 0,02 BNB (satış testindeki miktar)
+MIN_TRADE_WEI = 100_000_000_000_000      # bundan küçük işlem yapılmaz (0,0001 BNB)
+BUY_SLIPPAGE = 0.10                # alım için, bilinen alış vergisinin üstüne izin verilen fark
+GAS_MARGIN = 1.3
+RECEIPT_WAIT_SEC = 90
+SELL_RETRY_SEC = 300
+SELL_MAX_TRIES = 3
+STATE_DIR = Path(os.environ.get("TOKENOSKOBI_EXEC_DIR", "/root/.local/state/tokenoskobi/executor"))
+SCHEMA = ("CREATE TABLE IF NOT EXISTS trades(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, pair TEXT, quote TEXT, status TEXT,"
+          " dry INTEGER, signal_sim_at REAL, buy_t REAL, buy_wei INTEGER, buy_tx TEXT, tokens INTEGER, buy_fee_wei INTEGER, sell_due REAL,"
+          " sell_t REAL, sell_tx TEXT, out_wei INTEGER, sell_fee_wei INTEGER, sell_tries INTEGER DEFAULT 0, note TEXT)")
+BLOCKING = ("BUYING", "UNKNOWN")   # bunlar varken yeni alım yapılmaz
+
+
+class Signer:
+    """Sahte imzalayıcıların uyacağı arayüz: address özelliği ve sign(tx) -> ham işlem (hex)."""
+    address: str
+
+    def sign(self, tx: dict[str, Any]) -> str:
+        raise NotImplementedError
+
+
+class FileSigner(Signer):
+    """Anahtarı yalnızca sahibinin okuyabildiği (izin 600 veya daha sıkı) bir dosyadan okur. Anahtar hiçbir yere yazılmaz."""
+
+    def __init__(self, path: str | Path) -> None:
+        p = Path(path)
+        if p.stat().st_mode & 0o077:
+            raise PermissionError("anahtar dosyasının izni gevşek (chmod 600 gerekir)")
+        from eth_account import Account                    # yalnızca canlı modda gerekir
+        self._account = Account.from_key(p.read_text().strip())
+        self.address = self._account.address
+
+    def sign(self, tx: dict[str, Any]) -> str:
+        raw = self._account.sign_transaction(tx).raw_transaction
+        return "0x" + bytes(raw).hex()
+
+
+def buy_data(min_out: int, path: list[str], to: str, deadline: int) -> str:     # swapExactETHForTokensSupportingFeeOnTransferTokens
+    return "0xb6f9de95" + _u(min_out) + _u(0x80) + _a(to) + _u(deadline) + _path(path)
+
+
+def sell_data(amount: int, min_out: int, path: list[str], to: str, deadline: int) -> str:   # swapExactTokensForETHSupportingFeeOnTransferTokens
+    return "0x791ac947" + _u(amount) + _u(min_out) + _u(0xA0) + _a(to) + _u(deadline) + _path(path)
+
+
+def approve_data(amount: int) -> str:
+    return "0x095ea7b3" + _a(ROUTER) + _u(amount)
+
+
+def trade_size_wei(balance_wei: int, open_count: int) -> int:
+    """İşlem miktarı (wei); 0 ise alım yapılmaz."""
+    if open_count >= MAX_OPEN:
+        return 0
+    size = min(int(balance_wei * SLOT_FRACTION), int(balance_wei * (1 - GAS_RESERVE_FRACTION)), MAX_TRADE_WEI)
+    return size if size >= MIN_TRADE_WEI else 0
+
+
+def _word(hexstr: str, index: int = -1) -> int:
+    body = hexstr[2:]
+    words = [body[i:i + 64] for i in range(0, len(body), 64)]
+    return int(words[index], 16)
+
+
+def telegram_notify(text: str) -> None:
+    """Telegram ayarı yoksa sessizce hiçbir şey yapmaz. Anahtar ortam değişkenlerinden okunur, kodda yoktur."""
+    token, chat = os.environ.get("TELEGRAM_BOT_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    if not token or not chat:
+        return
+    try:
+        data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
+        urllib.request.urlopen(urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=data), timeout=15).read()
+    except Exception:
+        pass
+
+
+class Executor:
+    def __init__(self, rpc: Rpc, db: sqlite3.Connection, address: str, mode: str = "dry", signer: Signer | None = None,
+                 notify: Callable[[str], None] = lambda text: None, enabled: Callable[[], bool] = lambda: False,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        if mode not in ("dry", "live"):
+            raise ValueError("mode")
+        if mode == "live" and signer is None:
+            raise ValueError("canlı mod için imzalayıcı gerekir")
+        self.rpc, self.db, self.address, self.mode, self.signer = rpc, db, address, mode, signer
+        self.notify, self.enabled, self.sleep = notify, enabled, sleep
+        self.db.execute(SCHEMA)
+        self.db.commit()
+
+    # ---- okuma yardımcıları ----
+    def _balance(self) -> int:
+        return int(self.rpc("eth_getBalance", [self.address, "latest"]), 16)
+
+    def _token_balance(self, token: str) -> int:
+        return _word(self.rpc("eth_call", [{"to": token, "data": "0x70a08231" + _a(self.address)}, "latest"]))
+
+    def _quote(self, amount: int, path: list[str]) -> int:
+        data = "0xd06ca61f" + _u(amount) + _u(0x40) + _path(path)
+        return _word(self.rpc("eth_call", [{"to": ROUTER, "data": data}, "latest"]))
+
+    @staticmethod
+    def _paths(token: str, quote: str) -> tuple[list[str], list[str]]:
+        pre = [WBNB] if quote.lower() == WBNB.lower() else [WBNB, quote]
+        return pre + [token], [token] + list(reversed(pre))
+
+    # ---- zincire yazma (yalnızca canlı) ----
+    def _send(self, to: str, data: str, value: int = 0) -> tuple[str, dict[str, Any]]:
+        tx = {"to": to, "value": value, "data": data, "chainId": CHAIN_ID,
+              "nonce": int(self.rpc("eth_getTransactionCount", [self.address, "pending"]), 16),
+              "gasPrice": int(self.rpc("eth_gasPrice", []), 16)}
+        est = int(self.rpc("eth_estimateGas", [{"from": self.address, "to": to, "value": hex(value), "data": data}]), 16)
+        tx["gas"] = int(est * GAS_MARGIN)
+        txh = self.rpc("eth_sendRawTransaction", [self.signer.sign(tx)])      # type: ignore[union-attr]
+        for _ in range(RECEIPT_WAIT_SEC // 3):
+            rec = self.rpc("eth_getTransactionReceipt", [txh])
+            if rec:
+                if int(rec.get("status", "0x0"), 16) != 1:
+                    raise RuntimeError(f"işlem başarısız: {txh}")
+                return txh, rec
+            self.sleep(3)
+        raise TimeoutError(f"işlem onayı gelmedi: {txh}")
+
+    @staticmethod
+    def _fee(rec: dict[str, Any]) -> int:
+        return int(rec.get("gasUsed", "0x0"), 16) * int(rec.get("effectiveGasPrice", "0x0"), 16)
+
+    # ---- sinyal -> alım ----
+    def _candidates(self, src: sqlite3.Connection, now: float) -> list[tuple]:
+        return src.execute(
+            "SELECT pair, token, quote, sim_at, COALESCE(sim_buy_tax, 0) FROM signals WHERE rule='MOM30' AND fired=1 AND sim_status='PASS'"
+            " AND sim_version>=? AND sim_at>=? ORDER BY sim_at", (SIM_VERSION, now - MAX_DELAY_SEC)).fetchall()
+
+    def buys(self, src: sqlite3.Connection, now: float) -> int:
+        if self.mode == "live" and not self.enabled():
+            return 0
+        if self.db.execute(f"SELECT 1 FROM trades WHERE status IN ({','.join('?' * len(BLOCKING))}) LIMIT 1", BLOCKING).fetchone():
+            return 0
+        done = 0
+        for pair, token, quote, sim_at, tax in self._candidates(src, now):
+            if self.db.execute("SELECT 1 FROM trades WHERE token=?", (token,)).fetchone():
+                continue
+            open_count = self.db.execute("SELECT COUNT(*) FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELLING')").fetchone()[0]
+            size = trade_size_wei(self._balance(), open_count)
+            if not size:
+                return done
+            buy_path, _ = self._paths(token, quote)
+            try:
+                expected = self._quote(size, buy_path)
+            except Exception as exc:
+                self._record_skip(pair, token, quote, sim_at, f"fiyat alınamadı: {exc}")
+                continue
+            if expected <= 0:
+                self._record_skip(pair, token, quote, sim_at, "fiyat sıfır")
+                continue
+            min_out = int(expected * (1 - min(max(tax, 0.0), 0.5) - BUY_SLIPPAGE))
+            if self.mode == "dry":
+                self.db.execute("INSERT INTO trades(token,pair,quote,status,dry,signal_sim_at,buy_t,buy_wei,tokens,sell_due) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                (token, pair, quote, "DRY_OPEN", 1, sim_at, now, size, int(expected * (1 - min(max(tax, 0.0), 0.5))), now + HOLD_SEC))
+                self.db.commit()
+                self.notify(f"[DENEME] Alacaktım: {token} | {size / 1e18:.5f} BNB | 6 saat sonra satış")
+                done += 1
+                continue
+            cur = self.db.execute("INSERT INTO trades(token,pair,quote,status,dry,signal_sim_at,buy_t,buy_wei) VALUES(?,?,?,?,?,?,?,?)",
+                                  (token, pair, quote, "BUYING", 0, sim_at, now, size))
+            self.db.commit()
+            row_id = cur.lastrowid
+            try:
+                txh, rec = self._send(ROUTER, buy_data(min_out, buy_path, self.address, int(now) + 600), size)
+            except Exception as exc:
+                # gönderilip gönderilmediği belli değil: tahmin edilmez, yeni alım durur
+                self.db.execute("UPDATE trades SET status='UNKNOWN', note=? WHERE id=?", (str(exc)[:300], row_id))
+                self.db.commit()
+                self.notify(f"[DİKKAT] Alım durumu belirsiz: {token}. Yeni alım durduruldu, elle kontrol edin. {str(exc)[:120]}")
+                return done
+            held = self._token_balance(token)
+            self.db.execute("UPDATE trades SET status='OPEN', buy_tx=?, tokens=?, buy_fee_wei=?, sell_due=? WHERE id=?",
+                            (txh, held, self._fee(rec), now + HOLD_SEC, row_id))
+            self.db.commit()
+            self.notify(f"Alındı: {token} | {size / 1e18:.5f} BNB | 6 saat sonra satılacak | {txh}")
+            done += 1
+        return done
+
+    # ---- 6 saat sonra satış ----
+    def sells(self, now: float) -> int:
+        done = 0
+        rows = self.db.execute("SELECT id, token, quote, tokens, status, sell_tries, buy_wei FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')"
+                               " AND sell_due<=?", (now,)).fetchall()
+        for row_id, token, quote, tokens, status, tries, buy_wei in rows:
+            _, sell_path = self._paths(token, quote)
+            if status == "DRY_OPEN":
+                try:
+                    out = self._quote(int(tokens), sell_path)
+                except Exception:
+                    out = 0
+                self.db.execute("UPDATE trades SET status='DRY_CLOSED', sell_t=?, out_wei=? WHERE id=?", (now, out, row_id))
+                self.db.commit()
+                self.notify(f"[DENEME] Satacaktım: {token} | {buy_wei / 1e18:.5f} -> {out / 1e18:.5f} BNB ({(out / buy_wei - 1) * 100:+.1f}%)")
+                done += 1
+                continue
+            if status == "SELL_FAILED" and tries >= SELL_MAX_TRIES:
+                continue
+            try:
+                held = self._token_balance(token)
+                before = self._balance()
+                _, arec = self._send(token, approve_data(held))
+                txh, rec = self._send(ROUTER, sell_data(held, 1, sell_path, self.address, int(now) + 600))
+                fee = self._fee(arec) + self._fee(rec)
+                out = self._balance() - before + fee
+                self.db.execute("UPDATE trades SET status='CLOSED', sell_t=?, sell_tx=?, out_wei=?, sell_fee_wei=? WHERE id=?", (now, txh, out, fee, row_id))
+                self.db.commit()
+                self.notify(f"Satıldı: {token} | {buy_wei / 1e18:.5f} -> {out / 1e18:.5f} BNB ({(out / buy_wei - 1) * 100:+.1f}%) | ücretler dahil değil")
+                done += 1
+            except Exception as exc:
+                self.db.execute("UPDATE trades SET status='SELL_FAILED', sell_tries=?, sell_due=?, note=? WHERE id=?",
+                                (tries + 1, now + SELL_RETRY_SEC, str(exc)[:300], row_id))
+                self.db.commit()
+                self.notify(f"[DİKKAT] Satış başarısız ({tries + 1}/{SELL_MAX_TRIES}): {token}. {str(exc)[:120]}")
+        return done
+
+    def _record_skip(self, pair: str, token: str, quote: str, sim_at: float, note: str) -> None:
+        self.db.execute("INSERT OR IGNORE INTO trades(token,pair,quote,status,dry,signal_sim_at,note) VALUES(?,?,?,?,?,?,?)",
+                        (token, pair, quote, "SKIPPED", 1 if self.mode == "dry" else 0, sim_at, note[:300]))
+        self.db.commit()
+
+    def run_once(self, src: sqlite3.Connection, now: float | None = None) -> dict[str, int]:
+        now = time.time() if now is None else now
+        sold = self.sells(now)            # önce satışlar: açık işlemler her zaman kapatılabilmeli
+        bought = self.buys(src, now)
+        return {"buys": bought, "sells": sold}
+
+
+def main() -> int:
+    import sys
+    from services.market import tokenoskobi_product_slice_02_server as market
+    from services.market.pair_watcher import pick_public_rpc
+    mode = os.environ.get("TOKENOSKOBI_EXEC_MODE", "dry")
+    address = os.environ.get("TOKENOSKOBI_EXEC_ADDRESS", "")
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(STATE_DIR, 0o700)
+    signer = FileSigner(os.environ.get("TOKENOSKOBI_EXEC_KEY_FILE", "/root/.secrets/executor_key")) if mode == "live" else None
+    address = signer.address if signer else address
+    if not address:
+        print("TOKENOSKOBI_EXEC_ADDRESS (herkese açık cüzdan adresi) gerekli", file=sys.stderr)
+        return 2
+    url = pick_public_rpc(market.CFG["rpc"], market.rpc)
+    src = sqlite3.connect("file:" + os.environ.get("TOKENOSKOBI_DB", "/root/.local/state/tokenoskobi/watcher/pairs.sqlite") + "?mode=ro", uri=True)
+    ex = Executor(lambda method, params: market.rpc(url, method, params), sqlite3.connect(STATE_DIR / "executor.sqlite"), address, mode, signer,
+                  telegram_notify, lambda: (STATE_DIR / "ENABLED").exists())
+    print(f"yürütücü başladı: mod={mode} adres={address}", flush=True)
+    while True:
+        try:
+            ex.run_once(src)
+        except Exception as exc:                       # tek döngü hatası servisi durdurmasın
+            print("döngü hatası:", str(exc)[:200], flush=True)
+        time.sleep(20)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
