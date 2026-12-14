@@ -103,13 +103,22 @@ class Chain:
             b = min(max(b + int((ts - self._block_ts(b)) / self.dt), 1), self.head)
         return b
 
+    def _range(self, token: str, a: int, b: int) -> list[dict[str, Any]]:
+        try:
+            return self._call("eth_getLogs", [{"fromBlock": hex(a), "toBlock": hex(b), "address": token, "topics": [TRANSFER]}])
+        except RuntimeError as exc:
+            if "max results" in str(exc) and b > a:      # çok kayıt: aralığı ikiye böl
+                mid = (a + b) // 2
+                return self._range(token, a, mid) + self._range(token, mid + 1, b)
+            raise
+
     def logs(self, token: str, t0: float, t1: float) -> list[dict[str, Any]]:
         a, b = self.block_at(t0), self.block_at(t1)
         out: list[dict[str, Any]] = []
         start = a
         while start <= b:
             end = min(start + CHUNK, b)
-            out += self._call("eth_getLogs", [{"fromBlock": hex(start), "toBlock": hex(end), "address": token, "topics": [TRANSFER]}])
+            out += self._range(token, start, end)
             start = end + 1
             self.sleep(0.2)
         return out
@@ -170,6 +179,9 @@ def measure(records: list[dict[str, Any]], chain: Chain) -> None:
     for r in records:
         try:
             lg = chain.logs(r["token"], r["entry_t"], r["entry_t"] + HOLD_SEC)
+            if not lg:      # fiyat transfersiz oynamaz: kayıt yoksa RPC o eski aralığı vermiyordur -> ölçülemedi
+                r["cls"], r["error"], r["logs"] = "UNMEASURED", "NO_LOGS", 0
+                continue
             r["buyers"], r["sellers"] = count_parties(lg, r["pair"], r["token"])
             r["cls"] = classify(r["buyers"], r["sellers"])
             r["logs"] = len(lg)

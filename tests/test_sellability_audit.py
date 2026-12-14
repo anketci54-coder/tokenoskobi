@@ -64,6 +64,34 @@ class ChainTest(unittest.TestCase):
         self.assertEqual(len(out), 3)                      # ~25.000 blok -> 3 parça
         self.assertEqual(sum(1 for m, _ in calls if m == "eth_getLogs"), 3)
 
+    def test_split_on_max_results(self):
+        seen = []
+
+        def rpc(m, p):
+            if m == "eth_blockNumber":
+                return hex(1_000_000)
+            if m == "eth_getBlockByNumber":
+                return {"timestamp": hex(1_700_000_000 + (int(p[0], 16) - 1_000_000) * 3)}
+            f = p[0]
+            span = int(f["toBlock"], 16) - int(f["fromBlock"], 16)
+            if span > 2000:
+                raise RuntimeError("query exceeds max results 20000, retry with the range")
+            seen.append(span)
+            return [log(user(1), PAIR)]
+        ch = sa.Chain(rpc, sleep=lambda s: None)
+        out = ch.logs(TOKEN, 1_700_000_000 - 3 * 7000, 1_700_000_000)
+        self.assertGreater(len(out), 1)
+        self.assertEqual(len(seen), len(out))
+        self.assertLessEqual(max(seen), 2000)
+
+    def test_empty_logs_is_unmeasured(self):
+        class C:
+            def logs(self, *a):
+                return []
+        r = [{"token": TOKEN, "pair": PAIR, "entry_t": 1.0, "ret": 1.0}]
+        sa.measure(r, C())
+        self.assertEqual((r[0]["cls"], r[0]["error"]), ("UNMEASURED", "NO_LOGS"))
+
     def test_retry_then_fail(self):
         n = {"c": 0}
 
