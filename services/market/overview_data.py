@@ -161,6 +161,51 @@ def _wallet(db: sqlite3.Connection, now: float, packets_dir: Path | None = None)
         return None
 
 
+def _real(state_dir: Path, db: sqlite3.Connection, now: float, wallet: dict[str, Any] | None, packets_dir: Path | None) -> dict[str, Any] | None:
+    """Gerçek işlem yürütücüsünün durumu ve işlemleri (yalnızca okunur; anahtar ve cüzdan bağlantısı yok). Yürütücü hiç çalışmadıysa None."""
+    ex_dir = state_dir.parent / "executor"
+    ex = _open(ex_dir / "executor.sqlite")
+    if ex is None:
+        return None
+    try:
+        try:
+            st = json.loads((ex_dir / "status.json").read_text())
+        except (OSError, ValueError):
+            st = {}
+        sim = {p["token"]: p["pnl"] / p["size"] for p in (wallet or {}).get("positions", []) if p.get("pnl") is not None and p.get("size")}
+        if not _has(ex, "trades"):
+            return None
+        trades, totals = [], {"closed": 0, "wins": 0, "net_wei": 0, "open": 0, "problem": 0, "skipped": 0}
+        for r in ex.execute("SELECT * FROM trades ORDER BY id DESC"):
+            fees = (r["buy_fee_wei"] or 0) + (r["sell_fee_wei"] or 0)
+            net = (r["out_wei"] - r["buy_wei"] - fees) if r["status"] in ("CLOSED", "DRY_CLOSED") and r["out_wei"] is not None and r["buy_wei"] else None
+            if r["status"] in ("CLOSED", "DRY_CLOSED"):
+                totals["closed"] += 1
+                totals["wins"] += 1 if net is not None and net > 0 else 0
+                totals["net_wei"] += net or 0
+            elif r["status"] in ("OPEN", "DRY_OPEN", "SELLING", "SELL_FAILED", "BUYING"):
+                totals["open"] += 1
+            if r["status"] in ("UNKNOWN", "SELL_FAILED"):
+                totals["problem"] += 1
+            if r["status"] == "SKIPPED":
+                totals["skipped"] += 1
+            if len(trades) < 20 and r["status"] != "SKIPPED":
+                row = db.execute("SELECT packet_id FROM analyses WHERE token = ?", (r["token"],)).fetchone()
+                trades.append({"token": r["token"], "status": r["status"], "dry": bool(r["dry"]), "buy_t": r["buy_t"], "sell_due": r["sell_due"], "sell_t": r["sell_t"],
+                               "buy_bnb": (r["buy_wei"] or 0) / 1e18, "out_bnb": None if r["out_wei"] is None else r["out_wei"] / 1e18,
+                               "fee_bnb": fees / 1e18, "net_pct": None if net is None else 100 * net / r["buy_wei"],
+                               "sim_pct": None if r["token"] not in sim else 100 * sim[r["token"]], "note": (r["note"] or "")[:120],
+                               **_token_label(packets_dir, row[0] if row else None)})
+        age = None if not st.get("t") else max(0.0, now - st["t"])
+        return {"mode": st.get("mode"), "address": st.get("address"), "bnb": None if st.get("bnb_wei") is None else st["bnb_wei"] / 1e18,
+                "enabled": st.get("enabled"), "age": age, "alive": age is not None and age < 120,
+                "trades": trades, "totals": {**totals, "net_bnb": totals.pop("net_wei") / 1e18}}
+    except sqlite3.Error:
+        return None
+    finally:
+        ex.close()
+
+
 def _portfolio(db: sqlite3.Connection, now: float) -> list[dict[str, Any]] | None:
     out = []
     for decision in paper_portfolio.STRATEGIES:
@@ -255,9 +300,10 @@ def _snapshot(state_dir: Path, news_path: Path | None, now: float, packets_dir: 
         if _has(db, "pairs"):
             survival = [{"horizon": r["horizon"], **_rate(r["pulled"], r["n"])}
                         for r in survival_table(SimpleNamespace(db=db), now)]
+        wallet = _wallet(db, now, packets_dir)
         return {"available": True, "generated_at": now, "activity": _activity(db, news, now),
                 "decisions": decisions, "survival": survival, "outcomes": _outcomes(db),
-                "backtest": _backtest(db, now), "paper": _paper(db, now), "portfolio": _portfolio(db, now), "factors": _factors(db, now), "signals": _signals(db, now, packets_dir), "wallet": _wallet(db, now, packets_dir),
+                "backtest": _backtest(db, now), "paper": _paper(db, now), "portfolio": _portfolio(db, now), "factors": _factors(db, now), "signals": _signals(db, now, packets_dir), "wallet": wallet, "real": _real(state_dir, db, now, wallet, packets_dir),
                 "recent": recent, "min_sample": MIN_SAMPLE}
     finally:
         db.close()
