@@ -241,6 +241,16 @@ class ProductSlice03RuntimeTests(unittest.TestCase):
         )
         self.assertEqual(persisted["payload"], payload)
 
+    def test_sell_route_exists_and_validates_token(self):
+        sent = []
+        h = RUNTIME.Handler.__new__(RUNTIME.Handler)
+        h.path = "/api/v1/sell"
+        h.headers = {}
+        h.read_json = lambda: {"token_address": "bozuk"}
+        h.send_json = lambda code, body, *a: sent.append((code, body))
+        h.do_POST()
+        self.assertEqual(sent, [(400, {"error": "INVALID_TOKEN"})])
+
     def test_zero_authority_is_preserved(self):
         self.assertTrue(
             all(
