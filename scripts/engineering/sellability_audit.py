@@ -36,6 +36,10 @@ HOLD_SEC = 6 * 3600
 LOSS = -1.03                        # signal_log.py: çekilen havuz = -1 - GAS_USDT / SIZE_USDT
 SELLER_MIN_SENSITIVITY = 3
 DB_PATH = "/root/.local/state/tokenoskobi/watcher/pairs.sqlite"
+STORE_PATH = "/root/.local/state/tokenoskobi/audit/sellability.json"
+FINAL = {"SELLABLE", "UNSELLABLE", "FEW_SELLERS", "NO_ACTIVITY"}
+EXPIRE_SEC = 44 * 3600               # ücretsiz RPC ~42 saatlik geçmiş tutar; bundan eski ölçülemez ("EXPIRED")
+KEEP = ("cls", "buyers", "sellers", "logs", "error")
 
 Rpc = Callable[[str, list[Any]], Any]
 
@@ -107,7 +111,7 @@ class Chain:
         try:
             return self._call("eth_getLogs", [{"fromBlock": hex(a), "toBlock": hex(b), "address": token, "topics": [TRANSFER]}])
         except RuntimeError as exc:
-            if "max results" in str(exc) and b > a:      # çok kayıt: aralığı ikiye böl
+            if b - a >= 400:      # çok kayıt / yarım kesilen cevap: aralığı ikiye böl
                 mid = (a + b) // 2
                 return self._range(token, a, mid) + self._range(token, mid + 1, b)
             raise
@@ -189,6 +193,23 @@ def measure(records: list[dict[str, Any]], chain: Chain) -> None:
             r["cls"], r["error"] = "UNMEASURED", str(exc)[:80]
 
 
+def merge_store(records: list[dict[str, Any]], store: dict[str, Any], now: float) -> list[dict[str, Any]]:
+    """Daha önce kesin ölçülenleri yeniden kullanır; süresi dolanları EXPIRED işaretler; geri kalanı ölçülecek listesi olarak döndürür."""
+    todo: list[dict[str, Any]] = []
+    for r in records:
+        r["key"] = f"{r['pair']}:{int(r['entry_t'])}"
+        old = store.get(r["key"])
+        if old and old.get("cls") in FINAL:
+            r.update({k: old[k] for k in KEEP if k in old})
+        elif old and old.get("error") == "EXPIRED":
+            r.update({k: old[k] for k in KEEP if k in old})
+        elif now - r["entry_t"] > EXPIRE_SEC:
+            r["cls"], r["error"] = "UNMEASURED", "EXPIRED"
+        else:
+            todo.append(r)
+    return todo
+
+
 def report(records: list[dict[str, Any]]) -> dict[str, Any]:
     from services.market import signal_log as sl
     res: dict[str, Any] = {"records": len(records)}
@@ -211,6 +232,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--db", default=DB_PATH)
     ap.add_argument("--limit", type=int, default=0, help="denemek için en fazla bu kadar kayıt")
     ap.add_argument("--out", default="", help="ayrıntı JSON dosyası")
+    ap.add_argument("--store", default=STORE_PATH, help="kalıcı ölçüm kaydı (günlük çalıştırmada birikir)")
     args = ap.parse_args(argv)
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from services.market import signal_log as sl
@@ -225,7 +247,21 @@ def main(argv: list[str] | None = None) -> int:
         records = records[: args.limit]
     urls = [u for u in market.CFG["rpc"] if "publicnode" in u] or list(market.CFG["rpc"])    # yalnızca eski kayıt veren sağlayıcı
     chain = Chain(lambda m, p: market.rpc(urls[0], m, p))
-    measure(records, chain)
+    store: dict[str, Any] = {}
+    try:
+        store = json.loads(Path(args.store).read_text())
+    except (OSError, ValueError):
+        pass
+    todo = merge_store(records, store, now)
+    measure(todo, chain)
+    for r in records:
+        store[r["key"]] = {k: r[k] for k in KEEP if k in r} | {"fired": r["fired"], "ret": r["ret"], "entry_t": r["entry_t"], "token": r["token"]}
+    try:
+        Path(args.store).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.store).write_text(json.dumps(store, ensure_ascii=False))
+    except OSError as exc:
+        print("UYARI: kayıt dosyası yazılamadı:", exc, file=sys.stderr)
+    print(f"Yeni ölçülen: {len(todo)}, kayıttan alınan/süresi dolan: {len(records) - len(todo)}")
     rep = report(records)
     print(json.dumps(rep, indent=1, ensure_ascii=False, default=str))
     if args.out:

@@ -1,0 +1,12 @@
+[Unit]
+Description=Tokenoskobi sellability audit (read-only on-chain measurement of past signals)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/root/tokenoskobi
+ExecStart=/usr/bin/python3 -m scripts.engineering.sellability_audit
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+TimeoutStartSec=1800
