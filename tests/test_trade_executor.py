@@ -31,6 +31,9 @@ class FakeSigner(te.Signer):
         self.signed.append(tx)
         return "0xraw%d" % len(self.signed)
 
+    def tx_hash(self, raw):
+        return "0xh" + raw[2:]
+
 
 class FakeChain:
     """eth_call/eth_getBalance/... için sahte zincir. send_fail: gönderim istisnası."""
@@ -38,6 +41,7 @@ class FakeChain:
     def __init__(self, balance=int(0.01 * ONE_BNB), expected=1000, held=900, out_bnb=0):
         self.balance, self.expected, self.held, self.out_bnb = balance, expected, held, out_bnb
         self.sent, self.send_fail, self.receipt_status = [], False, "0x1"
+        self.receipt_errors = 0          # bu kadar kez geçici ağ hatası (OSError) ver
 
     def __call__(self, method, params):
         if method == "eth_getBalance":
@@ -62,6 +66,11 @@ class FakeChain:
                 self.balance += self.out_bnb
             return "0xtx%d" % len(self.sent)
         if method == "eth_getTransactionReceipt":
+            if self.receipt_errors > 0:
+                self.receipt_errors -= 1
+                raise OSError("HTTP Error 403: Forbidden")
+            if params[0] not in ["0xh" + raw[2:] for raw in self.sent]:
+                return None                                                        # hiç yayınlanmamış işlemin makbuzu yok
             return {"status": self.receipt_status, "gasUsed": hex(100000), "effectiveGasPrice": hex(5 * 10 ** 9)}
         raise AssertionError(method)
 
@@ -196,6 +205,75 @@ class TradeExecutorTests(unittest.TestCase):
             data = json.loads(path.read_text())
             self.assertEqual((data["mode"], data["address"], data["enabled"]), ("dry", ME, True))
             self.assertEqual(set(data), {"t", "mode", "address", "bnb_wei", "enabled"})
+
+    def test_transient_receipt_errors_do_not_fail_the_buy(self):
+        self.signal()
+        chain = FakeChain()
+        chain.receipt_errors = 2
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["OPEN"])
+
+    def test_buy_hash_is_saved_before_sending(self):
+        self.signal()
+        chain = FakeChain()
+        chain.send_fail = True
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["UNKNOWN"])
+        self.assertTrue(self.db.execute("SELECT buy_tx FROM trades").fetchone()[0].startswith("0xh"))
+
+    def test_unknown_buy_that_was_mined_is_reconciled_to_open(self):
+        self.signal()
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.db.execute("UPDATE trades SET status='UNKNOWN', tokens=NULL, sell_due=NULL")      # belirsiz kalmış gibi
+        self.db.commit()
+        e.run_once(self.src, self.now + 60)
+        self.assertEqual(self.status(), ["OPEN"])
+        self.assertEqual(self.db.execute("SELECT tokens FROM trades").fetchone()[0], 900)
+        self.assertAlmostEqual(self.db.execute("SELECT sell_due FROM trades").fetchone()[0], self.now + te.HOLD_SEC, places=3)
+
+    def test_unknown_buy_that_reverted_is_marked_failed_and_unblocks(self):
+        self.signal()
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.db.execute("UPDATE trades SET status='UNKNOWN'")
+        self.db.commit()
+        chain.receipt_status = "0x0"
+        e.run_once(self.src, self.now + 60)
+        self.assertEqual(self.status(), ["BUY_FAILED"])
+
+    def test_sell_with_zero_balance_is_closed_as_already_sold(self):
+        self.signal()
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        chain.held = 0
+        e.run_once(self.src, self.now + te.HOLD_SEC)
+        self.assertEqual(self.status(), ["CLOSED"])
+        self.assertEqual(len(chain.sent), 1)                                              # yeni işlem gönderilmedi
+
+    def test_resilient_rpc_retries_transient_errors_rotates_and_stops_on_real_errors(self):
+        calls = []
+
+        def call(url, method, params):
+            calls.append(url)
+            if url == "a":
+                raise OSError("HTTP Error 403: Forbidden")
+            if method == "bad":
+                raise RuntimeError("execution reverted")
+            return "ok"
+        rpc = te.ResilientRpc(["a", "b"], call, sleep=lambda s: None)
+        self.assertEqual(rpc("eth_x", []), "ok")
+        self.assertEqual(calls, ["a", "b"])
+        with self.assertRaises(RuntimeError):
+            rpc("bad", [])
+        dead = te.ResilientRpc(["a"], call, rounds=2, sleep=lambda s: None)
+        with self.assertRaises(OSError):
+            dead("eth_x", [])
 
     def test_live_needs_signer(self):
         with self.assertRaises(ValueError):
