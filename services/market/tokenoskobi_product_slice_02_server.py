@@ -20,7 +20,7 @@ from typing import Any
 
 from core.platform.paths import get_root, product_cache_dir
 from services.market.config import validate_config
-from services.market.overview_data import snapshot as overview_snapshot
+from services.market.overview_data import request_sell, snapshot as overview_snapshot
 from services.market.dex_policy import PoolVerifier, pool_is_verified, target_policy
 from services.market.request_validation import validate_json_headers, validate_request_headers
 from services.market.rpc_choice import pick_public_rpc
@@ -1068,7 +1068,19 @@ class H(BaseHTTPRequestHandler):
             validate_json_headers(self.headers, CFG)
         except ValueError as exc:
             return self.sendj(400, {"error": str(exc)})
-        if urllib.parse.urlsplit(self.path).path != "/api/v1/analyze":
+        post_path = urllib.parse.urlsplit(self.path).path
+        if post_path == "/api/v1/sell":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024:
+                    return self.sendj(400, {"error": "INVALID_REQUEST_SIZE"})
+                payload = json.loads(self.rfile.read(length))
+                token = payload.get("token_address") if isinstance(payload, dict) else None
+            except (ValueError, UnicodeDecodeError):
+                return self.sendj(400, {"error": "INVALID_JSON_OR_CONTENT_LENGTH"})
+            code, body = request_sell(WATCHER_STATE_DIR, token)
+            return self.sendj(code, body)
+        if post_path != "/api/v1/analyze":
             return self.sendj(404, {"error": "NOT_FOUND"})
         try:
             length = int(self.headers.get("Content-Length", "0"))

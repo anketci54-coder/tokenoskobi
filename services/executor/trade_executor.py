@@ -10,6 +10,7 @@ Bilmediğimiz bir durumda (gönderildi mi belli değil) yeni alım durur ve kull
 from __future__ import annotations
 
 import json
+import re
 import os
 import sqlite3
 import time
@@ -134,14 +135,14 @@ def telegram_notify(text: str) -> None:
 class Executor:
     def __init__(self, rpc: Rpc, db: sqlite3.Connection, address: str, mode: str = "dry", signer: Signer | None = None,
                  notify: Callable[[str], None] = lambda text: None, enabled: Callable[[], bool] = lambda: False,
-                 sleep: Callable[[float], None] = time.sleep, status_path: Path | None = None, sell_now_path: Path | None = None) -> None:
+                 sleep: Callable[[float], None] = time.sleep, status_path: Path | None = None, sell_now_path: Path | None = None, sell_dir: Path | None = None) -> None:
         if mode not in ("dry", "live"):
             raise ValueError("mode")
         if mode == "live" and signer is None:
             raise ValueError("canlı mod için imzalayıcı gerekir")
         self.rpc, self.db, self.address, self.mode, self.signer = rpc, db, address, mode, signer
         self.notify, self.enabled, self.sleep = notify, enabled, sleep
-        self.status_path, self.sell_now_path = status_path, sell_now_path
+        self.status_path, self.sell_now_path, self.sell_dir = status_path, sell_now_path, sell_dir
         self.db.execute(SCHEMA)
         self.db.commit()
 
@@ -275,11 +276,16 @@ class Executor:
         return fixed
 
     # ---- 6 saat sonra satış ----
-    def sells(self, now: float, force: bool = False) -> int:
+    def sells(self, now: float, force: bool = False, only: frozenset[str] = frozenset()) -> int:
         done = 0
         rows = self.db.execute("SELECT id, token, quote, tokens, status, sell_tries, buy_wei FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')"
                                " AND (sell_due<=? OR ?)", (now, 1 if force else 0)).fetchall()
+        if only:                                                              # panelden tek tek "SAT" denen işlemler: vadesini beklemeden satılır
+            seen = {r[0] for r in rows}
+            rows += [r for r in self.db.execute("SELECT id, token, quote, tokens, status, sell_tries, buy_wei FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')").fetchall()
+                     if r[0] not in seen and r[1].lower() in only]
         for row_id, token, quote, tokens, status, tries, buy_wei in rows:
+            manual = force or token.lower() in only
             _, sell_path = self._paths(token, quote)
             if status == "DRY_OPEN":
                 try:
@@ -291,7 +297,7 @@ class Executor:
                 self.notify(f"[DENEME] Satacaktım: {token} | {buy_wei / 1e18:.5f} -> {out / 1e18:.5f} BNB ({(out / buy_wei - 1) * 100:+.1f}%)")
                 done += 1
                 continue
-            if status == "SELL_FAILED" and tries >= SELL_MAX_TRIES and not force:
+            if status == "SELL_FAILED" and tries >= SELL_MAX_TRIES and not manual:
                 continue
             try:
                 held = self._token_balance(token)
@@ -348,11 +354,26 @@ class Executor:
         except OSError:
             pass
 
+    def _picked_sells(self) -> frozenset[str]:
+        """Panelde "SAT"a basılan tokenlar: sell_dir içinde adı 0x… adres olan boş dosyalar."""
+        if self.sell_dir is None:
+            return frozenset()
+        try:
+            return frozenset(p.name for p in self.sell_dir.iterdir() if re.fullmatch(r"0x[0-9a-f]{40}", p.name))
+        except OSError:
+            return frozenset()
+
     def run_once(self, src: sqlite3.Connection, now: float | None = None) -> dict[str, int]:
         now = time.time() if now is None else now
         self.reconcile(now)
         force = self.sell_now_path is not None and self.sell_now_path.exists()     # kullanıcı "hemen sat" dedi: tüm açık işlemler 6 saati beklemeden satılır
-        sold = self.sells(now, force)     # önce satışlar: açık işlemler her zaman kapatılabilmeli
+        picked = self._picked_sells()
+        sold = self.sells(now, force, picked)     # önce satışlar: açık işlemler her zaman kapatılabilmeli
+        for tok in picked:
+            try:
+                (self.sell_dir / tok).unlink()                                        # type: ignore[union-attr]
+            except OSError:
+                pass
         if force:
             try:
                 self.sell_now_path.unlink()                                           # type: ignore[union-attr]
@@ -381,7 +402,7 @@ def main() -> int:
         return 2
     src = sqlite3.connect("file:" + os.environ.get("TOKENOSKOBI_DB", "/root/.local/state/tokenoskobi/watcher/pairs.sqlite") + "?mode=ro", uri=True)
     ex = Executor(ResilientRpc(urls, market.rpc), sqlite3.connect(STATE_DIR / "executor.sqlite"), address, mode, signer,
-                  telegram_notify, lambda: (STATE_DIR / "ENABLED").exists(), status_path=STATE_DIR / "status.json", sell_now_path=STATE_DIR / "SELL_NOW")
+                  telegram_notify, lambda: (STATE_DIR / "ENABLED").exists(), status_path=STATE_DIR / "status.json", sell_now_path=STATE_DIR / "SELL_NOW", sell_dir=STATE_DIR / "sell")
     print(f"yürütücü başladı: mod={mode} adres={address}", flush=True)
     while True:
         try:
