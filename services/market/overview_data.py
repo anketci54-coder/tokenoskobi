@@ -199,7 +199,7 @@ def _real(state_dir: Path, db: sqlite3.Connection, now: float, wallet: dict[str,
         age = None if not st.get("t") else max(0.0, now - st["t"])
         return {"mode": st.get("mode"), "address": st.get("address"), "bnb": None if st.get("bnb_wei") is None else st["bnb_wei"] / 1e18,
                 "enabled": st.get("enabled"), "age": age, "alive": age is not None and age < 120,
-                "trades": trades, "totals": {**totals, "net_bnb": totals.pop("net_wei") / 1e18}}
+                "trades": trades, "totals": {**{k: v for k, v in totals.items() if k != "net_wei"}, "net_bnb": totals["net_wei"] / 1e18}}
     except sqlite3.Error:
         return None
     finally:

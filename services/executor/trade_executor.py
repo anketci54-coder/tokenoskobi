@@ -48,6 +48,9 @@ class Signer:
     def sign(self, tx: dict[str, Any]) -> str:
         raise NotImplementedError
 
+    def tx_hash(self, raw: str) -> str:
+        raise NotImplementedError
+
 
 class FileSigner(Signer):
     """Anahtarı yalnızca sahibinin okuyabildiği (izin 600 veya daha sıkı) bir dosyadan okur. Anahtar hiçbir yere yazılmaz."""
@@ -63,6 +66,31 @@ class FileSigner(Signer):
     def sign(self, tx: dict[str, Any]) -> str:
         raw = self._account.sign_transaction(tx).raw_transaction
         return "0x" + bytes(raw).hex()
+
+    def tx_hash(self, raw: str) -> str:
+        from eth_utils import keccak
+        return "0x" + keccak(bytes.fromhex(raw[2:])).hex()
+
+
+class ResilientRpc:
+    """Birden çok herkese açık RPC arasında dener. Geçici ağ hataları (403, zaman aşımı, bağlantı) yeniden denenir ve sıradaki
+    sağlayıcıya geçilir; sağlayıcının verdiği kesin hata (örn. işlem geri alındı) yeniden denenmez."""
+
+    def __init__(self, urls: list[str], call: Callable[[str, str, list[Any]], Any], rounds: int = 3, sleep: Callable[[float], None] = time.sleep) -> None:
+        self.urls, self.call, self.rounds, self.sleep = list(urls), call, rounds, sleep
+
+    def __call__(self, method: str, params: list[Any]) -> Any:
+        last: Exception | None = None
+        for attempt in range(self.rounds):
+            for url in self.urls:
+                try:
+                    return self.call(url, method, params)
+                except RuntimeError:
+                    raise                                  # sağlayıcı kesin hata verdi (revert vb.): tekrar denemek anlamsız
+                except (OSError, ValueError) as exc:       # HTTPError/URLError/zaman aşımı OSError'ın alt sınıfıdır
+                    last = exc
+            self.sleep(1.0 + attempt)
+        raise last if last else RuntimeError("rpc")
 
 
 def buy_data(min_out: int, path: list[str], to: str, deadline: int) -> str:     # swapExactETHForTokensSupportingFeeOnTransferTokens
@@ -134,15 +162,26 @@ class Executor:
         return pre + [token], [token] + list(reversed(pre))
 
     # ---- zincire yazma (yalnızca canlı) ----
-    def _send(self, to: str, data: str, value: int = 0) -> tuple[str, dict[str, Any]]:
+    def _send(self, to: str, data: str, value: int = 0, on_hash: Callable[[str], None] | None = None) -> tuple[str, dict[str, Any]]:
         tx = {"to": to, "value": value, "data": data, "chainId": CHAIN_ID,
               "nonce": int(self.rpc("eth_getTransactionCount", [self.address, "pending"]), 16),
               "gasPrice": int(self.rpc("eth_gasPrice", []), 16)}
         est = int(self.rpc("eth_estimateGas", [{"from": self.address, "to": to, "value": hex(value), "data": data}]), 16)
         tx["gas"] = int(est * GAS_MARGIN)
-        txh = self.rpc("eth_sendRawTransaction", [self.signer.sign(tx)])      # type: ignore[union-attr]
+        raw = self.signer.sign(tx)                                 # type: ignore[union-attr]
+        txh = self.signer.tx_hash(raw)                             # type: ignore[union-attr]
+        if on_hash:
+            on_hash(txh)                                           # göndermeden ÖNCE kaydedilir: sonradan ne olursa olsun işlem numarası elde
+        try:
+            self.rpc("eth_sendRawTransaction", [raw])
+        except RuntimeError as exc:
+            if "already known" not in str(exc) and "known transaction" not in str(exc):
+                raise
         for _ in range(RECEIPT_WAIT_SEC // 3):
-            rec = self.rpc("eth_getTransactionReceipt", [txh])
+            try:
+                rec = self.rpc("eth_getTransactionReceipt", [txh])
+            except (OSError, ValueError):
+                rec = None                                         # geçici ağ hatası: beklemeye devam
             if rec:
                 if int(rec.get("status", "0x0"), 16) != 1:
                     raise RuntimeError(f"işlem başarısız: {txh}")
@@ -195,7 +234,10 @@ class Executor:
             self.db.commit()
             row_id = cur.lastrowid
             try:
-                txh, rec = self._send(ROUTER, buy_data(min_out, buy_path, self.address, int(now) + 600), size)
+                def keep(h: str, row_id: int = row_id) -> None:
+                    self.db.execute("UPDATE trades SET buy_tx=? WHERE id=?", (h, row_id))
+                    self.db.commit()
+                txh, rec = self._send(ROUTER, buy_data(min_out, buy_path, self.address, int(now) + 600), size, keep)
             except Exception as exc:
                 # gönderilip gönderilmediği belli değil: tahmin edilmez, yeni alım durur
                 self.db.execute("UPDATE trades SET status='UNKNOWN', note=? WHERE id=?", (str(exc)[:300], row_id))
@@ -209,6 +251,28 @@ class Executor:
             self.notify(f"Alındı: {token} | {size / 1e18:.5f} BNB | 6 saat sonra satılacak | {txh}")
             done += 1
         return done
+
+    # ---- belirsiz alımı zincirden doğrula ----
+    def reconcile(self, now: float) -> int:
+        """İşlem numarası kayıtlı ama durumu belirsiz alımları zincirdeki makbuza göre düzeltir (yeni alım kilidi de böylece açılır)."""
+        fixed = 0
+        for row_id, token, tx, buy_t in self.db.execute("SELECT id, token, buy_tx, buy_t FROM trades WHERE status='UNKNOWN' AND buy_tx IS NOT NULL").fetchall():
+            try:
+                rec = self.rpc("eth_getTransactionReceipt", [tx])
+            except Exception:
+                continue
+            if not rec:
+                continue
+            if int(rec.get("status", "0x0"), 16) == 1:
+                self.db.execute("UPDATE trades SET status='OPEN', tokens=?, buy_fee_wei=?, sell_due=?, note=? WHERE id=?",
+                                (self._token_balance(token), self._fee(rec), (buy_t or now) + HOLD_SEC, "zincirden doğrulandı", row_id))
+                self.notify(f"Belirsiz alım zincirden doğrulandı: {token} | 6 saat sonra satılacak")
+            else:
+                self.db.execute("UPDATE trades SET status='BUY_FAILED', buy_fee_wei=?, note=? WHERE id=?", (self._fee(rec), "alım zincirde geri alındı", row_id))
+                self.notify(f"Alım zincirde geri alınmış, token alınmadı: {token}")
+            self.db.commit()
+            fixed += 1
+        return fixed
 
     # ---- 6 saat sonra satış ----
     def sells(self, now: float) -> int:
@@ -231,6 +295,12 @@ class Executor:
                 continue
             try:
                 held = self._token_balance(token)
+                if held == 0:                                       # önceki bir deneme aslında satmış (onay makbuzu gelmeden hata verilmiş olabilir)
+                    self.db.execute("UPDATE trades SET status='CLOSED', sell_t=?, note=? WHERE id=?", (now, "satış gerçekleşmiş görünüyor (tutar doğrulanamadı)", row_id))
+                    self.db.commit()
+                    self.notify(f"Satılmış görünüyor: {token} (tutar doğrulanamadı, elle bakın)")
+                    done += 1
+                    continue
                 before = self._balance()
                 _, arec = self._send(token, approve_data(held))
                 txh, rec = self._send(ROUTER, sell_data(held, 1, sell_path, self.address, int(now) + 600))
@@ -269,6 +339,7 @@ class Executor:
 
     def run_once(self, src: sqlite3.Connection, now: float | None = None) -> dict[str, int]:
         now = time.time() if now is None else now
+        self.reconcile(now)
         sold = self.sells(now)            # önce satışlar: açık işlemler her zaman kapatılabilmeli
         bought = self.buys(src, now)
         self.write_status(now)
@@ -278,7 +349,6 @@ class Executor:
 def main() -> int:
     import sys
     from services.market import tokenoskobi_product_slice_02_server as market
-    from services.market.pair_watcher import pick_public_rpc
     mode = os.environ.get("TOKENOSKOBI_EXEC_MODE", "dry")
     address = os.environ.get("TOKENOSKOBI_EXEC_ADDRESS", "")
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -288,9 +358,12 @@ def main() -> int:
     if not address:
         print("TOKENOSKOBI_EXEC_ADDRESS (herkese açık cüzdan adresi) gerekli", file=sys.stderr)
         return 2
-    url = pick_public_rpc(market.CFG["rpc"], market.rpc)
+    urls = [u for u in market.CFG["rpc"]]
+    if not urls:
+        print("RPC listesi boş", file=sys.stderr)
+        return 2
     src = sqlite3.connect("file:" + os.environ.get("TOKENOSKOBI_DB", "/root/.local/state/tokenoskobi/watcher/pairs.sqlite") + "?mode=ro", uri=True)
-    ex = Executor(lambda method, params: market.rpc(url, method, params), sqlite3.connect(STATE_DIR / "executor.sqlite"), address, mode, signer,
+    ex = Executor(ResilientRpc(urls, market.rpc), sqlite3.connect(STATE_DIR / "executor.sqlite"), address, mode, signer,
                   telegram_notify, lambda: (STATE_DIR / "ENABLED").exists(), status_path=STATE_DIR / "status.json")
     print(f"yürütücü başladı: mod={mode} adres={address}", flush=True)
     while True:
