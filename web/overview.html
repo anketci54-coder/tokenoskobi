@@ -287,7 +287,7 @@ function renderReal(box, R){
   const head = el("div", "", "");
   const dot = el("b", R.alive ? "pos" : "neg", R.alive ? "● çalışıyor" : "● durmuş görünüyor");
   head.appendChild(dot);
-  head.appendChild(el("span", "mu", "  " + (live ? "canlı mod" : "deneme modu (gerçek işlem yok)") + " · yeni alım " + (R.enabled ? "açık" : "kapalı") + (R.bnb === null || R.bnb === undefined ? "" : " · cüzdan " + R.bnb.toFixed(5) + " BNB") + (R.age !== null && R.age !== undefined ? " · son sinyal taraması " + dur(R.age) + " önce" : "")));
+  head.appendChild(el("span", "mu", "  " + (live ? "canlı mod" : "deneme modu (gerçek işlem yok)") + " · yeni alım " + (R.enabled ? "açık" : "kapalı") + (R.bnb === null || R.bnb === undefined ? "" : " · cüzdan " + R.bnb.toFixed(5) + " BNB") + (R.age !== null && R.age !== undefined ? " · son sinyal taraması " + (R.age < 90 ? "az önce" : dur(R.age) + " önce") : "")));
   box.appendChild(head);
   if(T.problem) box.appendChild(el("div", "neg", "DİKKAT: " + T.problem + " işlemde belirsizlik veya satış hatası var. Yeni alımlar durdurulmuş olabilir; sunucudaki kayıtlara bakın."));
   box.appendChild(el("div", "mu", T.closed + " işlem kapandı" + (T.closed ? " (" + T.wins + " kârlı, ücretler dahil toplam " + sgn(T.net_bnb, 5) + " BNB)" : "") + " · " + T.open + " açık" + (T.closed < 30 ? " · az işlem, kesin değil" : "")));
