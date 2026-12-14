@@ -81,6 +81,7 @@ table.tr td.r,table.tr th.r{text-align:right}
     <div class="pn"><h2>Sanal cüzdan eğrisi</h2><div class="sub">1000 USDT ile başlayan kâğıt üstü bakiye. Yalnızca kapanan işlemler eğriye işlenir.</div><div id="curve"></div></div>
     <div class="pn"><h2>Kural testi: 60 temiz sonuca ve 14 güne doğru</h2><div class="sub">Kural: inceledikten 30 dakika sonra fiyat %10–50 yükselmişse sinyal. 6 saat sonrası ölçülür.</div><div id="ruletest"></div></div>
   </div>
+  <div class="pn"><h2>Gerçek işlemler</h2><div class="sub">Küçük tutarlı gerçek alım-satım. Satış testini geçen sinyal çıkınca bakiyenin %25'i kadar alınır, 6 saat sonra satılır. Sonuç, işlem ücretleri dahil gerçek sonuçtur; yanında aynı tokenin sanal cüzdandaki sonucu durur (aradaki fark ücret, kayma ve gecikmedir). Az işlemle sonuç kesin değildir. Yatırım tavsiyesi değildir.</div><div id="real"></div></div>
   <div class="pn"><h2>Sanal cüzdan işlemleri</h2><div class="sub">Son 12 sanal alım. Açık işlemlerde "≈" ile gösterilen kâr/zarar, o an satsaydık alacağımız tahmini tutardır (komisyon, %10 vergi ve gas düşülmüş); kesin sonuç 6 saat dolunca belli olur. Fiyatlar token başına dolar.</div><div class="twrap" id="trades"></div></div>
 </div>
 
@@ -279,6 +280,38 @@ function renderTrades(box, W){
   });
   t.appendChild(tb); box.appendChild(t);
 }
+function renderReal(box, R){
+  clear(box);
+  if(!R){ box.appendChild(el("div", "mu", "Yürütücü henüz çalışmadı.")); return; }
+  const live = R.mode === "live", T = R.totals || {};
+  const head = el("div", "", "");
+  const dot = el("b", R.alive ? "pos" : "neg", R.alive ? "● çalışıyor" : "● durmuş görünüyor");
+  head.appendChild(dot);
+  head.appendChild(el("span", "mu", "  " + (live ? "canlı mod" : "deneme modu (gerçek işlem yok)") + " · yeni alım " + (R.enabled ? "açık" : "kapalı") + (R.bnb === null || R.bnb === undefined ? "" : " · cüzdan " + R.bnb.toFixed(5) + " BNB") + (R.age !== null && R.age !== undefined ? " · son sinyal taraması " + dur(R.age) + " önce" : "")));
+  box.appendChild(head);
+  if(T.problem) box.appendChild(el("div", "neg", "DİKKAT: " + T.problem + " işlemde belirsizlik veya satış hatası var. Yeni alımlar durdurulmuş olabilir; sunucudaki kayıtlara bakın."));
+  box.appendChild(el("div", "mu", T.closed + " işlem kapandı" + (T.closed ? " (" + T.wins + " kârlı, ücretler dahil toplam " + sgn(T.net_bnb, 5) + " BNB)" : "") + " · " + T.open + " açık" + (T.closed < 30 ? " · az işlem, kesin değil" : "")));
+  const list = R.trades || [];
+  if(!list.length){ box.appendChild(el("div", "mu", "Henüz işlem yok. Satış testini geçen yeni sinyal bekleniyor.")); return; }
+  const t = el("table", "tr"), hr = el("tr");
+  [["Token", ""], ["Alım", "r"], ["Zaman", ""], ["Durum", ""], ["Gerçek sonuç", "r"], ["Sanal sonuç", "r"]].forEach(c => hr.appendChild(el("th", c[1], c[0])));
+  const th = el("thead"); th.appendChild(hr); t.appendChild(th);
+  const tb = el("tbody"), now = Date.now() / 1000, NAMES = {OPEN: "Açık", DRY_OPEN: "Açık (deneme)", CLOSED: "Kapandı", DRY_CLOSED: "Kapandı (deneme)", BUYING: "Alınıyor", SELLING: "Satılıyor", SELL_FAILED: "Satış başarısız", UNKNOWN: "Belirsiz"};
+  list.forEach(r => {
+    const tr = el("tr"), tk = el("td");
+    tk.appendChild(el("strong", "", r.symbol || "?")); const a = el("span", "addr", "  " + r.token.slice(0, 6) + "…" + r.token.slice(-4)); a.title = r.token; tk.appendChild(a); tr.appendChild(tk);
+    tr.appendChild(el("td", "r", r.buy_bnb.toFixed(5) + " BNB"));
+    tr.appendChild(el("td", "", r.buy_t ? new Date(r.buy_t * 1000).toLocaleString("tr-TR", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}) : "—"));
+    const open = r.status === "OPEN" || r.status === "DRY_OPEN";
+    tr.appendChild(el("td", r.status === "UNKNOWN" || r.status === "SELL_FAILED" ? "neg" : "", (NAMES[r.status] || r.status) + (open && r.sell_due ? (r.sell_due > now ? " · " + dur(r.sell_due - now) + " kaldı" : " · satış sırada") : "")));
+    const g = el("td", "r " + (r.net_pct === null || r.net_pct === undefined ? "mu" : cls(r.net_pct)), r.net_pct === null || r.net_pct === undefined ? "—" : "%" + sgn(r.net_pct, 1));
+    if(r.net_pct !== null && r.net_pct !== undefined) g.title = "Alım " + r.buy_bnb.toFixed(5) + " BNB, satıştan gelen " + r.out_bnb.toFixed(5) + " BNB, toplam ücret " + r.fee_bnb.toFixed(5) + " BNB";
+    tr.appendChild(g);
+    tr.appendChild(el("td", "r " + (r.sim_pct === null || r.sim_pct === undefined ? "mu" : cls(r.sim_pct)), r.sim_pct === null || r.sim_pct === undefined ? "—" : "%" + sgn(r.sim_pct, 1)));
+    tb.appendChild(tr);
+  });
+  t.appendChild(tb); const w = el("div", "twrap"); w.appendChild(t); box.appendChild(w);
+}
 function renderDash(d){
   const W = d.wallet, S = d.signals, tiles = clear($("tiles"));
   if(W && W.started !== false){
@@ -292,6 +325,7 @@ function renderDash(d){
   renderCurve($("curve"), W || {});
   renderRule($("ruletest"), S);
   renderTrades($("trades"), W);
+  renderReal($("real"), d.real);
 }
 function render(d){
   if(!d.available){ const m = $("msg"); m.hidden = false; m.textContent = "Veri dosyası bulunamadı. Yeni token izleyici henüz çalışmamış olabilir."; $("stamp").textContent = ""; return; }

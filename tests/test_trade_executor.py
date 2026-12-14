@@ -187,6 +187,16 @@ class TradeExecutorTests(unittest.TestCase):
         self.assertEqual(self.status(), ["SELL_FAILED"])
         self.assertEqual(self.db.execute("SELECT sell_tries FROM trades").fetchone()[0], te.SELL_MAX_TRIES)
 
+    def test_status_file_written_without_key_material(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "status.json"
+            e = te.Executor(FakeChain(), self.db, ME, "dry", None, self.msgs.append, lambda: True, sleep=lambda s: None, status_path=path)
+            e.run_once(self.src, self.now)
+            data = json.loads(path.read_text())
+            self.assertEqual((data["mode"], data["address"], data["enabled"]), ("dry", ME, True))
+            self.assertEqual(set(data), {"t", "mode", "address", "bnb_wei", "enabled"})
+
     def test_live_needs_signer(self):
         with self.assertRaises(ValueError):
             te.Executor(FakeChain(), self.db, ME, "live", None)

@@ -139,6 +139,58 @@ class OverviewTests(unittest.TestCase):
         self.store.db.commit()
         self.assertEqual(ov.snapshot(self.dir, None, now=NOW)["recent"][0]["warnings"], [])
 
+    def _real_tree(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        (base / "watcher").mkdir()
+        (base / "executor").mkdir()
+        store = pw.Store(base / "watcher" / "pairs.sqlite")
+        ca.ensure_table(store)
+        ot.ensure_tables(store)
+        self.addCleanup(store.close)
+        return base
+
+    def test_real_trades_block_is_none_without_executor_data(self):
+        base = self._real_tree()
+        self.assertIsNone(ov.snapshot(base / "watcher", None, now=NOW)["real"])
+
+    def test_real_trades_block_shows_status_totals_and_net_after_fees(self):
+        from services.executor import trade_executor as te
+        base = self._real_tree()
+        ex = sqlite3.connect(base / "executor" / "executor.sqlite")
+        ex.execute(te.SCHEMA)
+        e18 = 10 ** 18
+        ex.execute("INSERT INTO trades(token,pair,quote,status,dry,buy_t,buy_wei,out_wei,buy_fee_wei,sell_fee_wei,sell_due) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                   (TOK, "p", "q", "CLOSED", 0, NOW - 7 * 3600, e18 // 100, e18 // 100 + e18 // 1000, e18 // 10000, e18 // 10000, NOW - 3600))
+        ex.execute("INSERT INTO trades(token,pair,quote,status,dry,buy_t,buy_wei,sell_due) VALUES(?,?,?,?,?,?,?,?)",
+                   ("0x" + "5" * 40, "p2", "q", "UNKNOWN", 0, NOW - 60, e18 // 100, NOW + 3600))
+        ex.execute("INSERT INTO trades(token,pair,quote,status,dry,note) VALUES(?,?,?,?,?,?)", ("0x" + "6" * 40, "p3", "q", "SKIPPED", 0, "x"))
+        ex.commit()
+        ex.close()
+        (base / "executor" / "status.json").write_text(json.dumps({"t": NOW - 30, "mode": "live", "address": "0xabc", "bnb_wei": 3 * e18 // 1000, "enabled": True}))
+        real = ov.snapshot(base / "watcher", None, now=NOW)["real"]
+        self.assertTrue(real["alive"])
+        self.assertEqual(real["mode"], "live")
+        self.assertAlmostEqual(real["bnb"], 0.003)
+        self.assertEqual((real["totals"]["closed"], real["totals"]["wins"], real["totals"]["problem"], real["totals"]["skipped"]), (1, 1, 1, 1))
+        closed = [t for t in real["trades"] if t["status"] == "CLOSED"][0]
+        self.assertAlmostEqual(closed["net_pct"], 8.0, places=6)       # %10 brüt - %2 ücret
+        self.assertEqual(len(real["trades"]), 2)                       # atlananlar listede yok
+        (base / "executor" / "status.json").write_text(json.dumps({"t": NOW - 600}))
+        self.assertFalse(ov.snapshot(base / "watcher", None, now=NOW)["real"]["alive"])
+
+    def test_real_trades_block_survives_corrupt_status_file(self):
+        from services.executor import trade_executor as te
+        base = self._real_tree()
+        ex = sqlite3.connect(base / "executor" / "executor.sqlite")
+        ex.execute(te.SCHEMA)
+        ex.commit()
+        ex.close()
+        (base / "executor" / "status.json").write_text("{bozuk")
+        real = ov.snapshot(base / "watcher", None, now=NOW)["real"]
+        self.assertFalse(real["alive"])
+
     def test_read_only_never_writes(self):
         before = (self.dir / "pairs.sqlite").stat().st_mtime_ns
         ov.snapshot(self.dir, None, now=NOW)

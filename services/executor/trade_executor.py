@@ -9,6 +9,7 @@ Bilmediğimiz bir durumda (gönderildi mi belli değil) yeni alım durur ve kull
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import time
@@ -105,13 +106,14 @@ def telegram_notify(text: str) -> None:
 class Executor:
     def __init__(self, rpc: Rpc, db: sqlite3.Connection, address: str, mode: str = "dry", signer: Signer | None = None,
                  notify: Callable[[str], None] = lambda text: None, enabled: Callable[[], bool] = lambda: False,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep, status_path: Path | None = None) -> None:
         if mode not in ("dry", "live"):
             raise ValueError("mode")
         if mode == "live" and signer is None:
             raise ValueError("canlı mod için imzalayıcı gerekir")
         self.rpc, self.db, self.address, self.mode, self.signer = rpc, db, address, mode, signer
         self.notify, self.enabled, self.sleep = notify, enabled, sleep
+        self.status_path = status_path
         self.db.execute(SCHEMA)
         self.db.commit()
 
@@ -250,10 +252,26 @@ class Executor:
                         (token, pair, quote, "SKIPPED", 1 if self.mode == "dry" else 0, sim_at, note[:300]))
         self.db.commit()
 
+    def write_status(self, now: float) -> None:
+        """Panel için durum dosyası (anahtar içermez): canlı mı, adres, bakiye, yeni alım açık mı. Hata servisi durdurmaz."""
+        if self.status_path is None:
+            return
+        try:
+            balance = self._balance()
+        except Exception:
+            balance = None
+        try:
+            tmp = self.status_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"t": now, "mode": self.mode, "address": self.address, "bnb_wei": balance, "enabled": bool(self.enabled())}))
+            tmp.replace(self.status_path)
+        except OSError:
+            pass
+
     def run_once(self, src: sqlite3.Connection, now: float | None = None) -> dict[str, int]:
         now = time.time() if now is None else now
         sold = self.sells(now)            # önce satışlar: açık işlemler her zaman kapatılabilmeli
         bought = self.buys(src, now)
+        self.write_status(now)
         return {"buys": bought, "sells": sold}
 
 
@@ -273,7 +291,7 @@ def main() -> int:
     url = pick_public_rpc(market.CFG["rpc"], market.rpc)
     src = sqlite3.connect("file:" + os.environ.get("TOKENOSKOBI_DB", "/root/.local/state/tokenoskobi/watcher/pairs.sqlite") + "?mode=ro", uri=True)
     ex = Executor(lambda method, params: market.rpc(url, method, params), sqlite3.connect(STATE_DIR / "executor.sqlite"), address, mode, signer,
-                  telegram_notify, lambda: (STATE_DIR / "ENABLED").exists())
+                  telegram_notify, lambda: (STATE_DIR / "ENABLED").exists(), status_path=STATE_DIR / "status.json")
     print(f"yürütücü başladı: mod={mode} adres={address}", flush=True)
     while True:
         try:
