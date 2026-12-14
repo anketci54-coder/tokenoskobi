@@ -1,0 +1,211 @@
+import os
+import sqlite3
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from services.executor import trade_executor as te
+from services.market.sell_sim import SIM_VERSION, WBNB
+
+ME = "0x" + "ab" * 20
+TOKEN = "0x" + "11" * 20
+TOKEN2 = "0x" + "22" * 20
+ONE_BNB = 10 ** 18
+
+
+def w(n: int) -> str:
+    return "0x" + format(n, "x").rjust(64, "0")
+
+
+class FakeSigner(te.Signer):
+    address = ME
+
+    def __init__(self):
+        self.signed = []
+
+    def sign(self, tx):
+        self.signed.append(tx)
+        return "0xraw%d" % len(self.signed)
+
+
+class FakeChain:
+    """eth_call/eth_getBalance/... için sahte zincir. send_fail: gönderim istisnası."""
+
+    def __init__(self, balance=int(0.01 * ONE_BNB), expected=1000, held=900, out_bnb=0):
+        self.balance, self.expected, self.held, self.out_bnb = balance, expected, held, out_bnb
+        self.sent, self.send_fail, self.receipt_status = [], False, "0x1"
+
+    def __call__(self, method, params):
+        if method == "eth_getBalance":
+            return hex(self.balance)
+        if method == "eth_call":
+            data = params[0]["data"]
+            if data.startswith("0xd06ca61f"):
+                return w(self.expected)
+            if data.startswith("0x70a08231"):
+                return w(self.held)
+        if method == "eth_getTransactionCount":
+            return "0x5"
+        if method == "eth_gasPrice":
+            return hex(5 * 10 ** 9)
+        if method == "eth_estimateGas":
+            return hex(100000)
+        if method == "eth_sendRawTransaction":
+            if self.send_fail:
+                raise RuntimeError("rpc koptu")
+            self.sent.append(params[0])
+            if self.out_bnb and len(self.sent) % 2 == 0:       # satış işlemi: bakiye artar
+                self.balance += self.out_bnb
+            return "0xtx%d" % len(self.sent)
+        if method == "eth_getTransactionReceipt":
+            return {"status": self.receipt_status, "gasUsed": hex(100000), "effectiveGasPrice": hex(5 * 10 ** 9)}
+        raise AssertionError(method)
+
+
+class TradeExecutorTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 1_800_000_000.0
+        self.src = sqlite3.connect(":memory:")
+        self.src.execute("CREATE TABLE signals(pair TEXT, rule TEXT, token TEXT, fired INTEGER, quote TEXT, sim_status TEXT, sim_version INTEGER,"
+                         " sim_at REAL, sim_buy_tax REAL)")
+        self.db = sqlite3.connect(":memory:")
+        self.msgs = []
+
+    def signal(self, token=TOKEN, sim_at=None, status="PASS", version=SIM_VERSION, fired=1, tax=0.0):
+        self.src.execute("INSERT INTO signals VALUES(?,?,?,?,?,?,?,?,?)",
+                         ("pair" + token[-4:], "MOM30", token, fired, WBNB, status, version, self.now - 60 if sim_at is None else sim_at, tax))
+        self.src.commit()
+
+    def ex(self, chain, mode="dry", enabled=True):
+        signer = FakeSigner() if mode == "live" else None
+        e = te.Executor(chain, self.db, ME, mode, signer, self.msgs.append, lambda: enabled, sleep=lambda s: None)
+        return e, signer
+
+    def status(self):
+        return [r[0] for r in self.db.execute("SELECT status FROM trades ORDER BY id")]
+
+    # ---- boyut ----
+    def test_size_is_quarter_capped_and_reserves_gas(self):
+        self.assertEqual(te.trade_size_wei(int(0.0018 * ONE_BNB), 0), int(0.0018 * ONE_BNB * 0.25))
+        self.assertEqual(te.trade_size_wei(10 * ONE_BNB, 0), te.MAX_TRADE_WEI)           # mutlak üst sınır
+        self.assertEqual(te.trade_size_wei(ONE_BNB, te.MAX_OPEN), 0)                    # dolu
+        self.assertEqual(te.trade_size_wei(int(0.0001 * ONE_BNB), 0), 0)                # çok küçük
+        self.assertLessEqual(te.trade_size_wei(ONE_BNB, 0), int(ONE_BNB * 0.8))
+
+    # ---- deneme modu ----
+    def test_dry_mode_records_but_sends_nothing(self):
+        self.signal()
+        chain = FakeChain()
+        e, _ = self.ex(chain)
+        self.assertEqual(e.run_once(self.src, self.now)["buys"], 1)
+        self.assertEqual(self.status(), ["DRY_OPEN"])
+        self.assertEqual(chain.sent, [])
+        e.run_once(self.src, self.now + 10)                                              # aynı sinyal ikinci kez alınmaz
+        self.assertEqual(self.status(), ["DRY_OPEN"])
+
+    def test_only_fresh_pass_current_version_fired_signals(self):
+        self.signal(TOKEN, sim_at=self.now - 400)                                        # çok eski
+        self.signal(TOKEN2, status="NO_SELL")
+        self.signal("0x" + "33" * 20, version=SIM_VERSION - 1)
+        self.signal("0x" + "44" * 20, fired=0)
+        e, _ = self.ex(FakeChain())
+        self.assertEqual(e.run_once(self.src, self.now)["buys"], 0)
+
+    def test_dry_sell_after_six_hours_uses_quote(self):
+        self.signal()
+        chain = FakeChain(expected=int(0.00045 * ONE_BNB))
+        e, _ = self.ex(chain)
+        e.run_once(self.src, self.now)
+        e.run_once(self.src, self.now + te.HOLD_SEC - 1)
+        self.assertEqual(self.status(), ["DRY_OPEN"])
+        e.run_once(self.src, self.now + te.HOLD_SEC)
+        self.assertEqual(self.status(), ["DRY_CLOSED"])
+
+    def test_max_open_respected(self):
+        for i in range(6):
+            self.signal("0x" + format(i + 1, "x").rjust(2, "0") * 20)
+        e, _ = self.ex(FakeChain())
+        e.run_once(self.src, self.now)
+        self.assertEqual(len(self.status()), te.MAX_OPEN)
+
+    # ---- canlı mod ----
+    def test_live_requires_enabled_file(self):
+        self.signal()
+        chain = FakeChain()
+        e, signer = self.ex(chain, "live", enabled=False)
+        self.assertEqual(e.run_once(self.src, self.now)["buys"], 0)
+        self.assertEqual(chain.sent, [])
+
+    def test_live_buy_then_sell_even_if_disabled_later(self):
+        self.signal()
+        chain = FakeChain(out_bnb=int(0.0005 * ONE_BNB))
+        enabled = {"v": True}
+        e = te.Executor(chain, self.db, ME, "live", FakeSigner(), self.msgs.append, lambda: enabled["v"], sleep=lambda s: None)
+        e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["OPEN"])
+        self.assertEqual(len(chain.sent), 1)
+        enabled["v"] = False                                                              # kapatma: yeni alım durur, satış sürer
+        e.run_once(self.src, self.now + te.HOLD_SEC)
+        self.assertEqual(self.status(), ["CLOSED"])
+        self.assertEqual(len(chain.sent), 3)                                              # alım + onay + satış
+
+    def test_buy_value_is_within_caps(self):
+        self.signal()
+        chain = FakeChain(balance=int(0.01 * ONE_BNB))
+        e, signer = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        tx = e.signer.signed[0]
+        self.assertLessEqual(tx["value"], int(0.01 * ONE_BNB * 0.25))
+        self.assertEqual(tx["to"], te.ROUTER)
+
+    def test_unknown_buy_halts_new_buys(self):
+        self.signal(TOKEN)
+        self.signal(TOKEN2)
+        chain = FakeChain()
+        chain.send_fail = True
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["UNKNOWN"])
+        chain.send_fail = False
+        e.run_once(self.src, self.now + 5)
+        self.assertEqual(self.status(), ["UNKNOWN"])                                      # ikinci token alınmadı
+        self.assertTrue(any("belirsiz" in m for m in self.msgs))
+
+    def test_failed_sell_retries_then_gives_up(self):
+        self.signal()
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        chain.send_fail = True
+        t = self.now + te.HOLD_SEC
+        for i in range(5):
+            e.run_once(self.src, t + i * (te.SELL_RETRY_SEC + 1))
+        self.assertEqual(self.status(), ["SELL_FAILED"])
+        self.assertEqual(self.db.execute("SELECT sell_tries FROM trades").fetchone()[0], te.SELL_MAX_TRIES)
+
+    def test_live_needs_signer(self):
+        with self.assertRaises(ValueError):
+            te.Executor(FakeChain(), self.db, ME, "live", None)
+
+    # ---- anahtar dosyası ----
+    def test_key_file_with_loose_permissions_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "key"
+            p.write_text("00")
+            os.chmod(p, 0o644)
+            with self.assertRaises(PermissionError):
+                te.FileSigner(p)
+
+    def test_calldata_shapes(self):
+        path = [WBNB, TOKEN]
+        self.assertTrue(te.buy_data(5, path, ME, 99).startswith("0xb6f9de95"))
+        self.assertTrue(te.sell_data(5, 1, path[::-1], ME, 99).startswith("0x791ac947"))
+        self.assertEqual(len(te.approve_data(7)), 2 + 8 + 128)
+
+
+if __name__ == "__main__":
+    unittest.main()
