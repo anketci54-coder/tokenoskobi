@@ -38,7 +38,7 @@ SELL_MAX_TRIES = 3
 STATE_DIR = Path(os.environ.get("TOKENOSKOBI_EXEC_DIR", "/root/.local/state/tokenoskobi/executor"))
 SCHEMA = ("CREATE TABLE IF NOT EXISTS trades(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, pair TEXT, quote TEXT, status TEXT,"
           " dry INTEGER, signal_sim_at REAL, buy_t REAL, buy_wei INTEGER, buy_tx TEXT, tokens INTEGER, buy_fee_wei INTEGER, sell_due REAL,"
-          " sell_t REAL, sell_tx TEXT, out_wei INTEGER, sell_fee_wei INTEGER, sell_tries INTEGER DEFAULT 0, note TEXT)")
+          " sell_t REAL, sell_tx TEXT, out_wei INTEGER, sell_fee_wei INTEGER, sell_tries INTEGER DEFAULT 0, note TEXT, tokens_txt TEXT)")
 BLOCKING = ("BUYING", "UNKNOWN")   # bunlar varken yeni alım yapılmaz
 
 
@@ -144,7 +144,14 @@ class Executor:
         self.notify, self.enabled, self.sleep = notify, enabled, sleep
         self.status_path, self.sell_now_path, self.sell_dir = status_path, sell_now_path, sell_dir
         self.db.execute(SCHEMA)
+        if "tokens_txt" not in {r[1] for r in self.db.execute("PRAGMA table_info(trades)").fetchall()}:
+            self.db.execute("ALTER TABLE trades ADD COLUMN tokens_txt TEXT")      # eski veritabanı: büyük token miktarı metin olarak saklanır
         self.db.commit()
+
+    @staticmethod
+    def _amt(n: int) -> tuple[int | None, str]:
+        """Token miktarı 18 basamaklı tokenlarda SQLite INTEGER sınırını (2^63) aşabilir: tam değer her zaman metin olarak da saklanır."""
+        return (n if n < 2 ** 63 else None), str(n)
 
     # ---- okuma yardımcıları ----
     def _balance(self) -> int:
@@ -246,8 +253,8 @@ class Executor:
                 self.notify(f"[DİKKAT] Alım durumu belirsiz: {token}. Yeni alım durduruldu, elle kontrol edin. {str(exc)[:120]}")
                 return done
             held = self._token_balance(token)
-            self.db.execute("UPDATE trades SET status='OPEN', buy_tx=?, tokens=?, buy_fee_wei=?, sell_due=? WHERE id=?",
-                            (txh, held, self._fee(rec), now + HOLD_SEC, row_id))
+            self.db.execute("UPDATE trades SET status='OPEN', buy_tx=?, tokens=?, tokens_txt=?, buy_fee_wei=?, sell_due=? WHERE id=?",
+                            (txh, *self._amt(held), self._fee(rec), now + HOLD_SEC, row_id))
             self.db.commit()
             self.notify(f"Alındı: {token} | {size / 1e18:.5f} BNB | 6 saat sonra satılacak | {txh}")
             done += 1
@@ -257,7 +264,7 @@ class Executor:
     def reconcile(self, now: float) -> int:
         """İşlem numarası kayıtlı ama durumu belirsiz alımları zincirdeki makbuza göre düzeltir (yeni alım kilidi de böylece açılır)."""
         fixed = 0
-        for row_id, token, tx, buy_t in self.db.execute("SELECT id, token, buy_tx, buy_t FROM trades WHERE status='UNKNOWN' AND buy_tx IS NOT NULL").fetchall():
+        for row_id, token, tx, buy_t in self.db.execute("SELECT id, token, buy_tx, buy_t FROM trades WHERE status IN ('UNKNOWN','BUYING') AND buy_tx IS NOT NULL").fetchall():
             try:
                 rec = self.rpc("eth_getTransactionReceipt", [tx])
             except Exception:
@@ -265,8 +272,8 @@ class Executor:
             if not rec:
                 continue
             if int(rec.get("status", "0x0"), 16) == 1:
-                self.db.execute("UPDATE trades SET status='OPEN', tokens=?, buy_fee_wei=?, sell_due=?, note=? WHERE id=?",
-                                (self._token_balance(token), self._fee(rec), (buy_t or now) + HOLD_SEC, "zincirden doğrulandı", row_id))
+                self.db.execute("UPDATE trades SET status='OPEN', tokens=?, tokens_txt=?, buy_fee_wei=?, sell_due=?, note=? WHERE id=?",
+                                (*self._amt(self._token_balance(token)), self._fee(rec), (buy_t or now) + HOLD_SEC, "zincirden doğrulandı", row_id))
                 self.notify(f"Belirsiz alım zincirden doğrulandı: {token} | 6 saat sonra satılacak")
             else:
                 self.db.execute("UPDATE trades SET status='BUY_FAILED', buy_fee_wei=?, note=? WHERE id=?", (self._fee(rec), "alım zincirde geri alındı", row_id))
@@ -278,11 +285,11 @@ class Executor:
     # ---- 6 saat sonra satış ----
     def sells(self, now: float, force: bool = False, only: frozenset[str] = frozenset()) -> int:
         done = 0
-        rows = self.db.execute("SELECT id, token, quote, tokens, status, sell_tries, buy_wei FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')"
+        rows = self.db.execute("SELECT id, token, quote, COALESCE(tokens_txt, CAST(tokens AS TEXT)), status, sell_tries, buy_wei FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')"
                                " AND (sell_due<=? OR ?)", (now, 1 if force else 0)).fetchall()
         if only:                                                              # panelden tek tek "SAT" denen işlemler: vadesini beklemeden satılır
             seen = {r[0] for r in rows}
-            rows += [r for r in self.db.execute("SELECT id, token, quote, tokens, status, sell_tries, buy_wei FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')").fetchall()
+            rows += [r for r in self.db.execute("SELECT id, token, quote, COALESCE(tokens_txt, CAST(tokens AS TEXT)), status, sell_tries, buy_wei FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')").fetchall()
                      if r[0] not in seen and r[1].lower() in only]
         for row_id, token, quote, tokens, status, tries, buy_wei in rows:
             manual = force or token.lower() in only
@@ -331,9 +338,10 @@ class Executor:
     def _open_quotes(self) -> dict[str, int]:
         """Açık işlemlerin şu an satılırsa tahmini BNB karşılığı (havuz fiyatından; satış vergisi ve ücret düşülmemiş). Hata o işlemi atlar."""
         out: dict[str, int] = {}
-        for token, quote, tokens in self.db.execute("SELECT token, quote, tokens FROM trades WHERE status IN ('OPEN','DRY_OPEN') AND tokens>0").fetchall():
+        for token, quote, tokens in self.db.execute("SELECT token, quote, COALESCE(tokens_txt, CAST(tokens AS TEXT)) FROM trades WHERE status IN ('OPEN','DRY_OPEN','SELL_FAILED')").fetchall():
             try:
-                out[token.lower()] = self._quote(int(tokens), self._paths(token, quote)[1])
+                if tokens and int(tokens) > 0:
+                    out[token.lower()] = self._quote(int(tokens), self._paths(token, quote)[1])
             except Exception:
                 continue
         return out
