@@ -43,6 +43,7 @@ class FakeChain:
         self.balance, self.expected, self.held, self.out_bnb = balance, expected, held, out_bnb
         self.sent, self.send_fail, self.receipt_status = [], False, "0x1"
         self.receipt_errors = 0          # bu kadar kez geçici ağ hatası (OSError) ver
+        self.gas_est, self.gas_price = 100000, 5 * 10 ** 9
 
     def __call__(self, method, params):
         if method == "eth_getBalance":
@@ -56,9 +57,9 @@ class FakeChain:
         if method == "eth_getTransactionCount":
             return "0x5"
         if method == "eth_gasPrice":
-            return hex(5 * 10 ** 9)
+            return hex(self.gas_price)
         if method == "eth_estimateGas":
-            return hex(100000)
+            return hex(self.gas_est)
         if method == "eth_sendRawTransaction":
             if self.send_fail:
                 raise RuntimeError("rpc koptu")
@@ -350,6 +351,36 @@ class TradeExecutorTests(unittest.TestCase):
             p = Path(d) / "k"; p.write_text("ab" * 32); p.chmod(0o600)
             te.FileSigner(p).sign({"to": TOKEN, "value": 0})
         self.assertEqual(seen[0]["to"], "CHK:" + TOKEN)
+
+    def test_failed_sell_blocks_new_buys(self):
+        self.signal(TOKEN)
+        self.signal(TOKEN2)
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.db.execute("UPDATE trades SET status='SELL_FAILED'")
+        self.db.execute("DELETE FROM trades WHERE token=?", (TOKEN2,))
+        self.db.commit()
+        e.run_once(self.src, self.now + 5)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM trades WHERE token=?", (TOKEN2,)).fetchone()[0], 0)   # ikinci token alınmadı
+
+    def test_absurd_gas_estimate_is_refused_before_sending_and_does_not_lock(self):
+        self.signal()
+        chain = FakeChain()
+        chain.gas_est = 20_000_000                                                         # gas bombası
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["BUY_FAILED"])
+        self.assertEqual(chain.sent, [])                                                   # hiçbir şey gönderilmedi
+
+    def test_absurd_gas_price_is_refused_before_sending(self):
+        self.signal()
+        chain = FakeChain()
+        chain.gas_price = 50 * 10 ** 9
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["BUY_FAILED"])
+        self.assertEqual(chain.sent, [])
 
     def test_live_needs_signer(self):
         with self.assertRaises(ValueError):
