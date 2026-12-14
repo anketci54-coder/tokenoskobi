@@ -40,6 +40,19 @@ class AdjustTest(unittest.TestCase):
         self.assertEqual(sa.adjust(recs, True), [2.0, sa.LOSS, sa.LOSS, 0.5, 0.2])
 
 
+class StoreTest(unittest.TestCase):
+    def test_merge_store(self):
+        now = 1_000_000.0
+        recs = [{"pair": "a", "entry_t": now - 3600 * 10, "ret": 1.0}, {"pair": "b", "entry_t": now - 3600 * 10, "ret": 1.0},
+                {"pair": "c", "entry_t": now - 3600 * 50, "ret": 1.0}, {"pair": "d", "entry_t": now - 3600 * 10, "ret": 1.0}]
+        store = {f"a:{int(now - 36000)}": {"cls": "SELLABLE", "buyers": 3, "sellers": 4, "logs": 9},
+                 f"d:{int(now - 36000)}": {"cls": "UNMEASURED", "error": "NO_LOGS"}}
+        todo = sa.merge_store(recs, store, now)
+        self.assertEqual([r["pair"] for r in todo], ["b", "d"])        # a kayıttan, c süresi dolmuş
+        self.assertEqual(recs[0]["cls"], "SELLABLE")
+        self.assertEqual((recs[2]["cls"], recs[2]["error"]), ("UNMEASURED", "EXPIRED"))
+
+
 class ChainTest(unittest.TestCase):
     def make(self):
         calls = []

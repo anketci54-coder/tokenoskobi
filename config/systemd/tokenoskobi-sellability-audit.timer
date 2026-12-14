@@ -1,0 +1,12 @@
+[Unit]
+Description=Run Tokenoskobi sellability audit every 3 hours (free RPC keeps only ~42 h of history)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=3h
+RandomizedDelaySec=120
+Persistent=true
+Unit=tokenoskobi-sellability-audit.service
+
+[Install]
+WantedBy=timers.target
