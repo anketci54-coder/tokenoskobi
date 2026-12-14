@@ -235,6 +235,28 @@ class TradeExecutorTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT tokens FROM trades").fetchone()[0], 900)
         self.assertAlmostEqual(self.db.execute("SELECT sell_due FROM trades").fetchone()[0], self.now + te.HOLD_SEC, places=3)
 
+    def test_huge_token_amount_over_sqlite_int_limit_is_stored_exactly_and_sold(self):
+        big = 10 ** 25                                                                      # 2^63 (≈9.2e18) sınırını aşar
+        self.signal()
+        chain = FakeChain(held=big, expected=big, out_bnb=int(0.0005 * ONE_BNB))
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["OPEN"])
+        self.assertEqual(self.db.execute("SELECT tokens_txt FROM trades").fetchone()[0], str(big))
+        self.assertEqual(e._open_quotes(), {TOKEN: big})
+        e.run_once(self.src, self.now + te.HOLD_SEC + 1)
+        self.assertEqual(self.status(), ["CLOSED"])
+
+    def test_stuck_buying_row_with_tx_is_reconciled_to_open(self):
+        self.signal()
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.db.execute("UPDATE trades SET status='BUYING', tokens=NULL, tokens_txt=NULL, sell_due=NULL")   # kayıt yazılırken hata olmuş gibi
+        self.db.commit()
+        e.run_once(self.src, self.now + 60)
+        self.assertEqual(self.status(), ["OPEN"])
+
     def test_unknown_buy_that_reverted_is_marked_failed_and_unblocks(self):
         self.signal()
         chain = FakeChain()
