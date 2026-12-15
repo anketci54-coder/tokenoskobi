@@ -1,5 +1,6 @@
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -52,6 +53,35 @@ class PrebuyTest(unittest.TestCase):
     def test_buyers_without_sellers_fail_like_cfa(self):
         ok, _ = self.check([log(PAIR, user(i)) for i in range(1, 8)])
         self.assertFalse(ok)
+
+    def test_scan_goes_backwards_and_stops_when_enough(self):
+        calls = []
+        enough = [log(user(i), PAIR) for i in range(1, 6)] + [log(PAIR, user(99))]
+
+        def rpc(method, params):
+            if method == "eth_getLogs":
+                calls.append(int(params[0]["toBlock"], 16))
+                return enough
+            return rpc_with([])(method, params)
+        ok, _ = prebuy.make_prebuy(rpc)(TOKEN, PAIR, 1_700_000_000.0)
+        self.assertTrue(ok)
+        self.assertEqual(len(calls), 1)                                                  # eşik ilk (en yeni) parçada sağlandı, durdu
+
+    def test_error_after_enough_still_passes_but_error_before_fails(self):
+        enough = [log(user(i), PAIR) for i in range(1, 6)] + [log(PAIR, user(99))]
+        n = {"c": 0}
+
+        def rpc(method, params):
+            if method == "eth_getLogs":
+                n["c"] += 1
+                if n["c"] == 1:
+                    return [log(user(i), PAIR) for i in range(1, 4)]                     # ilk parça: 3 satıcı
+                raise RuntimeError("cevap kesildi")
+            return rpc_with([])(method, params)
+        with unittest.mock.patch("scripts.engineering.sellability_audit.time.sleep"):
+            ok, why = prebuy.make_prebuy(rpc)(TOKEN, PAIR, 1_700_000_000.0)
+        self.assertFalse(ok)
+        self.assertIn("alınamadı", why)
 
     def test_no_logs_fail(self):
         self.assertFalse(self.check([])[0])
