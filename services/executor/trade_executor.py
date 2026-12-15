@@ -142,7 +142,8 @@ def telegram_notify(text: str) -> None:
 class Executor:
     def __init__(self, rpc: Rpc, db: sqlite3.Connection, address: str, mode: str = "dry", signer: Signer | None = None,
                  notify: Callable[[str], None] = lambda text: None, enabled: Callable[[], bool] = lambda: False,
-                 sleep: Callable[[float], None] = time.sleep, status_path: Path | None = None, sell_now_path: Path | None = None, sell_dir: Path | None = None) -> None:
+                 sleep: Callable[[float], None] = time.sleep, status_path: Path | None = None, sell_now_path: Path | None = None, sell_dir: Path | None = None,
+                 prebuy: Callable[[str, str, float], tuple[bool, str]] | None = None) -> None:
         if mode not in ("dry", "live"):
             raise ValueError("mode")
         if mode == "live" and signer is None:
@@ -150,6 +151,7 @@ class Executor:
         self.rpc, self.db, self.address, self.mode, self.signer = rpc, db, address, mode, signer
         self.notify, self.enabled, self.sleep = notify, enabled, sleep
         self.status_path, self.sell_now_path, self.sell_dir = status_path, sell_now_path, sell_dir
+        self.prebuy = prebuy                         # alım öncesi süzgeç: (token, pair, şimdi) -> (geçti mi, not); None = süzgeç yok (yalnızca testler)
         self.db.execute(SCHEMA)
         if "tokens_txt" not in {r[1] for r in self.db.execute("PRAGMA table_info(trades)").fetchall()}:
             self.db.execute("ALTER TABLE trades ADD COLUMN tokens_txt TEXT")      # eski veritabanı: büyük token miktarı metin olarak saklanır
@@ -241,6 +243,12 @@ class Executor:
             if expected <= 0:
                 self._record_skip(pair, token, quote, sim_at, "fiyat sıfır")
                 continue
+            if self.prebuy is not None:
+                ok, why = self.prebuy(token, pair, now)
+                if not ok:
+                    self._record_skip(pair, token, quote, sim_at, "süzgeç: " + why)
+                    self.notify(f"Alım yapılmadı (süzgeç): {token}. {why[:120]}")
+                    continue
             min_out = int(expected * (1 - min(max(tax, 0.0), 0.5) - BUY_SLIPPAGE))
             if self.mode == "dry":
                 self.db.execute("INSERT INTO trades(token,pair,quote,status,dry,signal_sim_at,buy_t,buy_wei,tokens,sell_due) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -409,8 +417,27 @@ class Executor:
         return {"buys": bought, "sells": sold}
 
 
+def write_off(db: sqlite3.Connection, token: str) -> str:
+    """Satılamayan (SELL_FAILED) işlemi 'zarar yazıldı' yapar: tam kayıp sayılır, yeni alım engeli kalkar. Yalnızca kullanıcı komutuyla."""
+    if not re.fullmatch(r"0x[0-9a-fA-F]{40}", token):
+        return "geçersiz adres"
+    row = db.execute("SELECT id, status FROM trades WHERE lower(token)=?", (token.lower(),)).fetchone()
+    if row is None:
+        return "bu token için işlem yok"
+    if row[1] != "SELL_FAILED":
+        return f"durum {row[1]}: yalnızca SELL_FAILED zarar yazılabilir"
+    db.execute("UPDATE trades SET status='WRITTEN_OFF', out_wei=0, sell_t=?, note=? WHERE id=?",
+               (time.time(), "satılamadı: kullanıcı zarar yazdı", row[0]))
+    db.commit()
+    return "zarar yazıldı"
+
+
 def main() -> int:
     import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--write-off":
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        print(write_off(sqlite3.connect(STATE_DIR / "executor.sqlite"), sys.argv[2]))
+        return 0
     from services.market import tokenoskobi_product_slice_02_server as market
     mode = os.environ.get("TOKENOSKOBI_EXEC_MODE", "dry")
     address = os.environ.get("TOKENOSKOBI_EXEC_ADDRESS", "")
@@ -426,8 +453,11 @@ def main() -> int:
         print("RPC listesi boş", file=sys.stderr)
         return 2
     src = sqlite3.connect("file:" + os.environ.get("TOKENOSKOBI_DB", "/root/.local/state/tokenoskobi/watcher/pairs.sqlite") + "?mode=ro", uri=True)
+    from services.executor.prebuy import make_prebuy
+    log_url = ([u for u in urls if "publicnode" in u] or urls)[0]              # geniş eth_getLogs aralığı kabul eden kamu uç
     ex = Executor(ResilientRpc(urls, market.rpc), sqlite3.connect(STATE_DIR / "executor.sqlite"), address, mode, signer,
-                  telegram_notify, lambda: (STATE_DIR / "ENABLED").exists(), status_path=STATE_DIR / "status.json", sell_now_path=STATE_DIR / "SELL_NOW", sell_dir=STATE_DIR / "sell")
+                  telegram_notify, lambda: (STATE_DIR / "ENABLED").exists(), status_path=STATE_DIR / "status.json", sell_now_path=STATE_DIR / "SELL_NOW", sell_dir=STATE_DIR / "sell",
+                  prebuy=make_prebuy(lambda m, p: market.rpc(log_url, m, p)))
     print(f"yürütücü başladı: mod={mode} adres={address}", flush=True)
     while True:
         try:
