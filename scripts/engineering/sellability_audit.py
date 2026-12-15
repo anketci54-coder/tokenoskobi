@@ -59,10 +59,11 @@ def classify(buyers: int, sellers: int) -> str:
     return "SELLABLE"
 
 
-def count_parties(logs: list[dict[str, Any]], pair: str, token: str) -> tuple[int, int]:
-    """(benzersiz alıcı, benzersiz bağımsız satıcı): havuza token gönderen = satıcı, havuzdan alan = alıcı."""
+def party_sets(logs: list[dict[str, Any]], pair: str, token: str) -> tuple[set[str], set[str]]:
+    """(alıcı adresleri, bağımsız satıcı adresleri): havuza token gönderen = satıcı, havuzdan alan = alıcı."""
     skip = {pair.lower(), ROUTER, ZERO, DEAD, token.lower()}
-    sellers, buyers = set(), set()
+    sellers: set[str] = set()
+    buyers: set[str] = set()
     for lg in logs:
         topics = lg.get("topics", [])
         if len(topics) < 3:
@@ -72,6 +73,12 @@ def count_parties(logs: list[dict[str, Any]], pair: str, token: str) -> tuple[in
             sellers.add(frm)
         if frm == pair.lower() and to not in skip:
             buyers.add(to)
+    return buyers, sellers
+
+
+def count_parties(logs: list[dict[str, Any]], pair: str, token: str) -> tuple[int, int]:
+    """(benzersiz alıcı, benzersiz bağımsız satıcı)."""
+    buyers, sellers = party_sets(logs, pair, token)
     return len(buyers), len(sellers)
 
 
