@@ -179,8 +179,8 @@ def _real(state_dir: Path, db: sqlite3.Connection, now: float, wallet: dict[str,
         trades, totals = [], {"closed": 0, "wins": 0, "net_wei": 0, "open": 0, "problem": 0, "skipped": 0}
         for r in ex.execute("SELECT * FROM trades ORDER BY id DESC"):
             fees = (r["buy_fee_wei"] or 0) + (r["sell_fee_wei"] or 0)
-            net = (r["out_wei"] - r["buy_wei"] - fees) if r["status"] in ("CLOSED", "DRY_CLOSED") and r["out_wei"] is not None and r["buy_wei"] else None
-            if r["status"] in ("CLOSED", "DRY_CLOSED"):
+            net = (r["out_wei"] - r["buy_wei"] - fees) if r["status"] in ("CLOSED", "DRY_CLOSED", "WRITTEN_OFF") and r["out_wei"] is not None and r["buy_wei"] else None
+            if r["status"] in ("CLOSED", "DRY_CLOSED", "WRITTEN_OFF"):
                 totals["closed"] += 1
                 totals["wins"] += 1 if net is not None and net > 0 else 0
                 totals["net_wei"] += net or 0

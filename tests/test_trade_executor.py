@@ -382,6 +382,49 @@ class TradeExecutorTests(unittest.TestCase):
         self.assertEqual(self.status(), ["BUY_FAILED"])
         self.assertEqual(chain.sent, [])
 
+    def test_prebuy_filter_blocks_and_records_skip(self):
+        self.signal(TOKEN)
+        self.signal(TOKEN2)
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+        e.prebuy = lambda tk, pr, now: (tk == TOKEN2, "yetersiz satıcı" if tk != TOKEN2 else "ok")
+        e.run_once(self.src, self.now)
+        rows = dict(self.db.execute("SELECT token, status FROM trades").fetchall())
+        self.assertEqual(rows[TOKEN], "SKIPPED")
+        self.assertEqual(rows[TOKEN2], "OPEN")
+        self.assertIn("süzgeç", self.db.execute("SELECT note FROM trades WHERE token=?", (TOKEN,)).fetchone()[0])
+        self.assertEqual(len(chain.sent), 1)                                             # yalnızca geçen token için alım gönderildi
+
+    def test_prebuy_error_means_no_buy(self):
+        from services.executor import prebuy
+        self.signal(TOKEN)
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+
+        def broken(method, params):
+            raise RuntimeError("rpc yok")
+        e.prebuy = prebuy.make_prebuy(broken)
+        with mock.patch("scripts.engineering.sellability_audit.time.sleep"):
+            e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["SKIPPED"])
+        self.assertEqual(chain.sent, [])
+
+    def test_write_off_only_for_sell_failed_and_unblocks_buys(self):
+        self.signal(TOKEN)
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.assertIn("SELL_FAILED", te.write_off(self.db, TOKEN))                       # OPEN iken reddedilir
+        self.db.execute("UPDATE trades SET status='SELL_FAILED'")
+        self.db.commit()
+        self.assertEqual(te.write_off(self.db, TOKEN), "zarar yazıldı")
+        self.assertEqual(self.status(), ["WRITTEN_OFF"])
+        self.assertEqual(self.db.execute("SELECT out_wei FROM trades").fetchone()[0], 0)
+        self.assertEqual(te.write_off(self.db, "0x12"), "geçersiz adres")
+        self.signal(TOKEN2)
+        e.run_once(self.src, self.now + 5)                                               # artık engel yok
+        self.assertEqual(self.db.execute("SELECT status FROM trades WHERE token=?", (TOKEN2,)).fetchone()[0], "OPEN")
+
     def test_live_needs_signer(self):
         with self.assertRaises(ValueError):
             te.Executor(FakeChain(), self.db, ME, "live", None)
