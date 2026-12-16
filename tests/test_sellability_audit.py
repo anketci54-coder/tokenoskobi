@@ -105,6 +105,21 @@ class ChainTest(unittest.TestCase):
         sa.measure(r, C())
         self.assertEqual((r[0]["cls"], r[0]["error"]), ("UNMEASURED", "NO_LOGS"))
 
+    def test_null_block_is_retried_not_crashed(self):
+        seen = {"n": 0}
+
+        def rpc(method, params):
+            if method == "eth_blockNumber":
+                return hex(1_000_000)
+            if method == "eth_getBlockByNumber":
+                seen["n"] += 1
+                if seen["n"] <= 2:
+                    return None                                  # düğüm bloğu henüz bilmiyor
+                return {"timestamp": hex(1_700_000_000 + (int(params[0], 16) - 1_000_000) * 3)}
+            raise AssertionError(method)
+        ch = sa.Chain(rpc, sleep=lambda s: None)
+        self.assertGreater(ch.head, 900_000)
+
     def test_retry_then_fail(self):
         n = {"c": 0}
 
