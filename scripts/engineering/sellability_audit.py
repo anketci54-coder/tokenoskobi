@@ -31,6 +31,7 @@ TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 ROUTER = "0x10ed43c718714eb63d5aa57b78b54704e256024e"
 ZERO = "0x" + "0" * 40
 DEAD = "0x000000000000000000000000000000000000dead"
+MIN_SPLIT = 25                      # hata alınca aralık en çok bu kadar bloğa kadar bölünür
 CHUNK = 9_999                       # publicnode tek sorguda en çok 10.000 blok kabul eder
 HOLD_SEC = 6 * 3600
 LOSS = -1.03                        # signal_log.py: çekilen havuz = -1 - GAS_USDT / SIZE_USDT
@@ -88,7 +89,7 @@ class Chain:
     def __init__(self, rpc: Rpc, sleep: Callable[[float], None] = time.sleep) -> None:
         self.rpc, self.sleep = rpc, sleep
         self._ts: dict[int, int] = {}
-        head = int(self._call("eth_blockNumber", []), 16)
+        head = int(self._call("eth_blockNumber", []), 16) - 5      # yük dengeleyici arkasındaki başka düğüm henüz en yeni bloğu bilmeyebilir
         t_head = self._block_ts(head)
         t_old = self._block_ts(head - 2000)
         self.head, self.t_head, self.dt = head, t_head, max((t_head - t_old) / 2000, 0.1)
@@ -105,7 +106,14 @@ class Chain:
 
     def _block_ts(self, n: int) -> int:
         if n not in self._ts:
-            self._ts[n] = int(self._call("eth_getBlockByNumber", [hex(n), False])["timestamp"], 16)
+            for attempt in range(4):
+                blk = self._call("eth_getBlockByNumber", [hex(n), False])
+                if blk:
+                    self._ts[n] = int(blk["timestamp"], 16)
+                    break
+                self.sleep(1.0 + attempt)                  # düğüm bloğu henüz bilmiyor (null): biraz bekleyip yeniden dene
+            else:
+                raise RuntimeError(f"blok bulunamadı: {n}")
         return self._ts[n]
 
     def block_at(self, ts: float) -> int:
@@ -118,7 +126,7 @@ class Chain:
         try:
             return self._call("eth_getLogs", [{"fromBlock": hex(a), "toBlock": hex(b), "address": token, "topics": [TRANSFER]}])
         except RuntimeError as exc:
-            if b - a >= 400:      # çok kayıt / yarım kesilen cevap: aralığı ikiye böl
+            if b - a >= MIN_SPLIT:      # çok kayıt / yarım kesilen cevap: aralığı ikiye böl
                 mid = (a + b) // 2
                 return self._range(token, a, mid) + self._range(token, mid + 1, b)
             raise

@@ -14,7 +14,7 @@ from typing import Any, Callable
 MIN_SELLERS = 5
 MIN_BUYERS = 1
 WINDOW_SEC = 3600
-STEP_BLOCKS = 800
+STEP_BLOCKS = 200
 
 
 def make_prebuy(rpc: Callable[[str, list[Any]], Any]) -> Callable[[str, str, float], tuple[bool, str]]:
