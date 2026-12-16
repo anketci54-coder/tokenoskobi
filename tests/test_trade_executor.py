@@ -83,10 +83,13 @@ class TradeExecutorTests(unittest.TestCase):
         self.src = sqlite3.connect(":memory:")
         self.src.execute("CREATE TABLE signals(pair TEXT, rule TEXT, token TEXT, fired INTEGER, quote TEXT, sim_status TEXT, sim_version INTEGER,"
                          " sim_at REAL, sim_buy_tax REAL)")
+        self.src.execute("CREATE TABLE analyses(token TEXT PRIMARY KEY, risk INTEGER)")
         self.db = sqlite3.connect(":memory:")
         self.msgs = []
 
-    def signal(self, token=TOKEN, sim_at=None, status="PASS", version=SIM_VERSION, fired=1, tax=0.0):
+    def signal(self, token=TOKEN, sim_at=None, status="PASS", version=SIM_VERSION, fired=1, tax=0.0, risk=30):
+        if risk is not None:
+            self.src.execute("INSERT OR REPLACE INTO analyses VALUES(?,?)", (token, risk))
         self.src.execute("INSERT INTO signals VALUES(?,?,?,?,?,?,?,?,?)",
                          ("pair" + token[-4:], "MOM30", token, fired, WBNB, status, version, self.now - 60 if sim_at is None else sim_at, tax))
         self.src.commit()
@@ -394,6 +397,24 @@ class TradeExecutorTests(unittest.TestCase):
         self.assertEqual(rows[TOKEN2], "OPEN")
         self.assertIn("süzgeç", self.db.execute("SELECT note FROM trades WHERE token=?", (TOKEN,)).fetchone()[0])
         self.assertEqual(len(chain.sent), 1)                                             # yalnızca geçen token için alım gönderildi
+
+    def test_high_or_missing_risk_score_blocks_buy(self):
+        self.signal(TOKEN, risk=75)
+        self.signal(TOKEN2, risk=None)
+        chain = FakeChain()
+        e, _ = self.ex(chain, "live")
+        e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["SKIPPED", "SKIPPED"])
+        self.assertEqual(chain.sent, [])
+        notes = [r[0] for r in self.db.execute("SELECT note FROM trades ORDER BY id")]
+        self.assertIn("risk puanı 75", notes[0])
+        self.assertIn("risk puanı yok", notes[1])
+
+    def test_risk_just_below_limit_passes(self):
+        self.signal(TOKEN, risk=69)
+        e, _ = self.ex(FakeChain(), "live")
+        e.run_once(self.src, self.now)
+        self.assertEqual(self.status(), ["OPEN"])
 
     def test_prebuy_error_means_no_buy(self):
         from services.executor import prebuy

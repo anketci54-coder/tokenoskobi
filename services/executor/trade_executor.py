@@ -39,6 +39,7 @@ STATE_DIR = Path(os.environ.get("TOKENOSKOBI_EXEC_DIR", "/root/.local/state/toke
 SCHEMA = ("CREATE TABLE IF NOT EXISTS trades(id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, pair TEXT, quote TEXT, status TEXT,"
           " dry INTEGER, signal_sim_at REAL, buy_t REAL, buy_wei INTEGER, buy_tx TEXT, tokens INTEGER, buy_fee_wei INTEGER, sell_due REAL,"
           " sell_t REAL, sell_tx TEXT, out_wei INTEGER, sell_fee_wei INTEGER, sell_tries INTEGER DEFAULT 0, note TEXT, tokens_txt TEXT)")
+RISK_MAX = 70                  # panel risk puanı bu değer ve üstündeyse alınmaz (süzgeç sürüm 2; eşik sonuca bakılarak seçilmedi)
 BLOCKING = ("BUYING", "UNKNOWN", "SELL_FAILED")   # bunlar varken yeni alım yapılmaz (kural: satış yapılamazsa yeni alım yapılmaz)
 MAX_GAS_PRICE = 8 * 10 ** 9        # wei: bundan pahalı gas fiyatında işlem imzalanmaz (BSC normalde 1 gwei civarı)
 MAX_GAS_BUY, MAX_GAS_APPROVE, MAX_GAS_SELL = 450_000, 100_000, 500_000   # eth_estimateGas bunu aşarsa işlem imzalanmaz (gas bombası koruması)
@@ -221,6 +222,14 @@ class Executor:
             "SELECT pair, token, quote, sim_at, COALESCE(sim_buy_tax, 0) FROM signals WHERE rule='MOM30' AND fired=1 AND sim_status='PASS'"
             " AND sim_version>=? AND sim_at>=? ORDER BY sim_at", (SIM_VERSION, now - MAX_DELAY_SEC)).fetchall()
 
+    @staticmethod
+    def _risk(src: sqlite3.Connection, token: str) -> int | None:
+        try:
+            row = src.execute("SELECT risk FROM analyses WHERE token=?", (token,)).fetchone()
+        except sqlite3.Error:
+            return None
+        return None if not row or row[0] is None else int(row[0])
+
     def buys(self, src: sqlite3.Connection, now: float) -> int:
         if self.mode == "live" and not self.enabled():
             return 0
@@ -242,6 +251,12 @@ class Executor:
                 continue
             if expected <= 0:
                 self._record_skip(pair, token, quote, sim_at, "fiyat sıfır")
+                continue
+            risk = self._risk(src, token)
+            if risk is None or risk >= RISK_MAX:
+                why = "risk puanı yok" if risk is None else f"risk puanı {risk} (en çok {RISK_MAX - 1})"
+                self._record_skip(pair, token, quote, sim_at, "süzgeç: " + why)
+                self.notify(f"Alım yapılmadı (risk): {token}. {why}")
                 continue
             if self.prebuy is not None:
                 ok, why = self.prebuy(token, pair, now)
