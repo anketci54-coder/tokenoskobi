@@ -3,7 +3,7 @@
 Analiz servislerinden AYRI çalışır: sinyal veritabanını yalnızca OKUR, kendi veritabanına yazar, anahtarı kendi dosyasından okur.
 Üç kilit: (1) varsayılan mod "dry" (hiçbir şey göndermez, yalnızca "şunu alacaktım" diye kaydeder), (2) canlı mod için hem
 TOKENOSKOBI_EXEC_MODE=live hem de ENABLED dosyası gerekir (dosya silinirse yeni alım durur), (3) sert üst sınırlar.
-Sınırlar bakiyeye orantılı: işlem başına bakiyenin %25'i, %20'si işlem ücreti için ayrı kalır, en çok 4 açık işlem, işlem başına en çok 0,02 BNB.
+Sınırlar bakiyeye orantılı: işlem başına bakiyenin %10'u, %20'si işlem ücreti için ayrı kalır, en çok 4 açık işlem, işlem başına en çok 0,02 BNB.
 Strateji değişmez: yalnızca satış testini geçmiş (PASS) MOM30 sinyali, test sonucundan sonra en geç 5 dakika içinde alınır, 6 saat sonra satılır.
 Bilmediğimiz bir durumda (gönderildi mi belli değil) yeni alım durur ve kullanıcıya haber verilir; kendi kendine tahmin etmez.
 """
@@ -23,7 +23,7 @@ from services.market.sell_sim import ROUTER, SIM_VERSION, WBNB, _a, _path, _u
 
 Rpc = Callable[[str, list[Any]], Any]
 CHAIN_ID = 56
-SLOT_FRACTION = 0.25               # işlem başına bakiyenin dörtte biri
+SLOT_FRACTION = 0.10               # işlem başına bakiyenin onda biri (kullanıcı kararı, 16 Aralık: bakiyenin 1/10 ile en çok 4 açık işlem)
 GAS_RESERVE_FRACTION = 0.20        # bakiyenin bu kadarına hiç dokunulmaz (işlem ücreti)
 MAX_OPEN = 4
 HOLD_SEC = 6 * 3600                # kural: alımdan 6 saat sonra sat

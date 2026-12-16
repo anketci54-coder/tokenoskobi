@@ -103,8 +103,8 @@ class TradeExecutorTests(unittest.TestCase):
         return [r[0] for r in self.db.execute("SELECT status FROM trades ORDER BY id")]
 
     # ---- boyut ----
-    def test_size_is_quarter_capped_and_reserves_gas(self):
-        self.assertEqual(te.trade_size_wei(int(0.0018 * ONE_BNB), 0), int(0.0018 * ONE_BNB * 0.25))
+    def test_size_is_tenth_capped_and_reserves_gas(self):
+        self.assertEqual(te.trade_size_wei(int(0.0018 * ONE_BNB), 0), int(0.0018 * ONE_BNB * 0.10))
         self.assertEqual(te.trade_size_wei(10 * ONE_BNB, 0), te.MAX_TRADE_WEI)           # mutlak üst sınır
         self.assertEqual(te.trade_size_wei(ONE_BNB, te.MAX_OPEN), 0)                    # dolu
         self.assertEqual(te.trade_size_wei(int(0.0001 * ONE_BNB), 0), 0)                # çok küçük
@@ -173,7 +173,7 @@ class TradeExecutorTests(unittest.TestCase):
         e, signer = self.ex(chain, "live")
         e.run_once(self.src, self.now)
         tx = e.signer.signed[0]
-        self.assertLessEqual(tx["value"], int(0.01 * ONE_BNB * 0.25))
+        self.assertLessEqual(tx["value"], int(0.01 * ONE_BNB * 0.10))
         self.assertEqual(tx["to"], te.ROUTER)
 
     def test_unknown_buy_halts_new_buys(self):
